@@ -1,17 +1,162 @@
-fn main() {
-    println!("{}", greeting());
+use std::io::{self, Write};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand};
+use reqwest::Method;
+use reqwest::header::{HeaderName, HeaderValue};
+
+/// A hermetic API testing tool.
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
 }
 
-fn greeting() -> String {
-    format!("api-tester {}", env!("CARGO_PKG_VERSION"))
+#[derive(Subcommand)]
+enum Command {
+    /// Send one HTTP request and print the response.
+    Send(SendArgs),
+}
+
+#[derive(Args)]
+struct SendArgs {
+    /// URL to send the request to.
+    url: String,
+
+    /// HTTP method (GET, POST, PUT, ...).
+    #[arg(short = 'X', long, default_value = "GET")]
+    method: Method,
+
+    /// Request header as "Name: value". Repeat for more headers.
+    #[arg(short = 'H', long = "header", value_name = "HEADER", value_parser = parse_header)]
+    headers: Vec<(HeaderName, HeaderValue)>,
+
+    /// Request body.
+    #[arg(short = 'd', long)]
+    data: Option<String>,
+
+    /// Give up after this many seconds.
+    #[arg(long, default_value_t = 30)]
+    timeout: u64,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let result = match cli.command {
+        Command::Send(args) => send(args).await,
+    };
+    match result {
+        // The reader went away (e.g. `| head`): not an error for us.
+        Err(e) if is_broken_pipe(&e) => Ok(()),
+        other => other,
+    }
+}
+
+fn is_broken_pipe(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+}
+
+async fn send(args: SendArgs) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(args.timeout))
+        .build()?;
+
+    let mut request = client.request(args.method, &args.url);
+    for (name, value) in args.headers {
+        request = request.header(name, value);
+    }
+    if let Some(body) = args.data {
+        request = request.body(body);
+    }
+
+    let response = request
+        .send()
+        .await
+        .with_context(|| format!("request to {} failed", args.url))?;
+
+    // writeln! returns an error instead of panicking like println! does.
+    let mut out = io::stdout().lock();
+    writeln!(out, "{:?} {}", response.version(), response.status())?;
+    for (name, value) in response.headers() {
+        writeln!(
+            out,
+            "{name}: {}",
+            value.to_str().unwrap_or("<non-text value>")
+        )?;
+    }
+    writeln!(out)?;
+
+    let body = response
+        .text()
+        .await
+        .context("could not read response body")?;
+    writeln!(out, "{body}")?;
+    Ok(())
+}
+
+/// Turns "Content-Type: application/json" into a header name and value.
+fn parse_header(s: &str) -> Result<(HeaderName, HeaderValue), String> {
+    let (name, value) = s
+        .split_once(':')
+        .ok_or_else(|| format!("expected \"Name: value\", got {s:?}"))?;
+    let name = HeaderName::try_from(name.trim()).map_err(|e| format!("bad header name: {e}"))?;
+    let value =
+        HeaderValue::try_from(value.trim()).map_err(|e| format!("bad header value: {e}"))?;
+    Ok((name, value))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     #[test]
-    fn greeting_includes_version() {
-        assert!(greeting().ends_with(env!("CARGO_PKG_VERSION")));
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_header() {
+        let (name, value) = parse_header("Content-Type:  application/json ").unwrap();
+        assert_eq!(name, "content-type");
+        assert_eq!(value, "application/json");
+    }
+
+    #[test]
+    fn header_value_may_contain_colons() {
+        let (_, value) = parse_header("X-Time: 12:30").unwrap();
+        assert_eq!(value, "12:30");
+    }
+
+    #[test]
+    fn rejects_header_without_colon() {
+        assert!(parse_header("no-colon-here").is_err());
+    }
+
+    #[test]
+    fn parses_method_and_repeated_headers() {
+        let cli = Cli::try_parse_from([
+            "api-tester",
+            "send",
+            "https://example.com",
+            "-X",
+            "POST",
+            "-H",
+            "A: 1",
+            "-H",
+            "B: 2",
+            "-d",
+            "hi",
+        ])
+        .unwrap();
+        let Command::Send(args) = cli.command;
+        assert_eq!(args.method, Method::POST);
+        assert_eq!(args.headers.len(), 2);
+        assert_eq!(args.data.as_deref(), Some("hi"));
     }
 }

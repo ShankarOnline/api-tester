@@ -9,7 +9,7 @@ replayable offline.**
 ## Year 1 (2027): Rust + the API tester CLI
 
 - [x] Hermetic Nix build (crane): `nix build`, `nix flake check`
-- [ ] Send a request: `clap` for arguments + `reqwest`; print status, headers, body
+- [x] Send a request: `clap` for arguments + `reqwest`; print status, headers, body
 - [ ] Test files: requests + assertions (status, headers, JSON body)
 - [ ] Variables and chaining (use a value from one response in the next request)
 - [ ] **Local webhook catcher**: a small `axum` server that receives webhooks
