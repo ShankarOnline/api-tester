@@ -1,4 +1,10 @@
+mod check;
+mod runner;
+mod testfile;
+
 use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -18,6 +24,19 @@ struct Cli {
 enum Command {
     /// Send one HTTP request and print the response.
     Send(SendArgs),
+    /// Run the tests in one or more test files.
+    Test(TestArgs),
+}
+
+#[derive(Args)]
+struct TestArgs {
+    /// Test files (.toml) to run.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+
+    /// Give up on each request after this many seconds.
+    #[arg(long, default_value_t = 30)]
+    timeout: u64,
 }
 
 #[derive(Args)]
@@ -43,14 +62,24 @@ struct SendArgs {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Send(args) => send(args).await,
+        Command::Send(args) => send(args).await.map(|()| ExitCode::SUCCESS),
+        // Exit code 1 when any test fails, so scripts and CI can tell.
+        Command::Test(args) => runner::run_files(&args.files, Duration::from_secs(args.timeout))
+            .await
+            .map(|all_passed| {
+                if all_passed {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
+            }),
     };
     match result {
         // The reader went away (e.g. `| head`): not an error for us.
-        Err(e) if is_broken_pipe(&e) => Ok(()),
+        Err(e) if is_broken_pipe(&e) => Ok(ExitCode::SUCCESS),
         other => other,
     }
 }
@@ -154,7 +183,9 @@ mod tests {
             "hi",
         ])
         .unwrap();
-        let Command::Send(args) = cli.command;
+        let Command::Send(args) = cli.command else {
+            panic!("expected the send command");
+        };
         assert_eq!(args.method, Method::POST);
         assert_eq!(args.headers.len(), 2);
         assert_eq!(args.data.as_deref(), Some("hi"));

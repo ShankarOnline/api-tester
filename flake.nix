@@ -22,6 +22,10 @@
           common = {
             inherit src;
             strictDeps = true;
+            # The sandbox has no /etc/ssl/certs, and reqwest refuses to start
+            # without CA certificates, so builds and tests get a pinned bundle.
+            # The built program still uses the system store where it runs.
+            SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
           };
           # Dependencies are built once and cached as their own derivation.
           cargoArtifacts = craneLib.buildDepsOnly common;

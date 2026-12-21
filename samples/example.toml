@@ -1,0 +1,21 @@
+# Run with: api-tester test samples/example.toml
+# These tests use the internet (example.com and postman-echo.com).
+
+[[test]]
+name = "home page loads"
+url = "https://example.com"
+
+[test.expect]
+status = 200
+body_contains = "Example Domain"
+
+[[test]]
+name = "echo returns the JSON we sent"
+method = "POST"
+url = "https://postman-echo.com/post"
+json = { hello = "world", count = 3 }
+
+[test.expect]
+status = 200
+headers = { content-type = "application/json; charset=utf-8" }
+json = { "/json/hello" = "world", "/json/count" = 3 }
