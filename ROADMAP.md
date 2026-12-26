@@ -11,7 +11,7 @@ replayable offline.**
 - [x] Hermetic Nix build (crane): `nix build`, `nix flake check`
 - [x] Send a request: `clap` for arguments + `reqwest`; print status, headers, body
 - [x] Test files: requests + assertions (status, headers, JSON body)
-- [ ] Variables and chaining (use a value from one response in the next request)
+- [x] Variables and chaining (use a value from one response in the next request)
 - [ ] **Local webhook catcher**: a small `axum` server that receives webhooks
       your app *sends*, with no public URL needed
 - [ ] **Wait for a webhook in a test**: e.g. `POST /payments`, then expect

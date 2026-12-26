@@ -1,57 +1,143 @@
 //! Running test files: send each request, check the response, report.
 
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use reqwest::Client;
+use serde_json::Value;
 
 use crate::check::{Response, check};
 use crate::testfile::{TestCase, TestFile};
+use crate::vars::Vars;
+
+/// How many tests passed, failed or were skipped.
+#[derive(Debug, Default, PartialEq)]
+pub struct Tally {
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+}
 
 /// Runs every test in every file, in order. Returns true if all passed.
-pub async fn run_files(paths: &[PathBuf], timeout: Duration) -> Result<bool> {
-    // Load every file first, so a mistake in one fails before any request is sent.
+pub async fn run_files(paths: &[PathBuf], cli_vars: &Vars, timeout: Duration) -> Result<bool> {
+    // Load and check every file first, so a mistake in one fails before
+    // any request is sent.
     let files = paths
         .iter()
-        .map(|path| Ok((path, TestFile::load(path)?)))
+        .map(|path| {
+            let file = TestFile::load(path)?;
+            file.check_variables(cli_vars)
+                .with_context(|| format!("in {}", path.display()))?;
+            Ok((path, file))
+        })
         .collect::<Result<Vec<_>>>()?;
 
     let client = Client::builder().timeout(timeout).build()?;
     let mut out = io::stdout();
-    let (mut passed, mut failed) = (0, 0);
+    let mut total = Tally::default();
 
     for (path, file) in &files {
         writeln!(out, "{}", path.display())?;
-        for case in &file.tests {
-            let started = Instant::now();
-            let failures = match execute(&client, case).await {
-                Ok(response) => check(&case.expect, &response),
-                // Could not get a response at all (DNS, refused, timeout...).
-                Err(e) => vec![format!("{e:#}")],
-            };
-            let ms = started.elapsed().as_millis();
-
-            if failures.is_empty() {
-                passed += 1;
-                writeln!(out, "  ✓ {} ({ms} ms)", case.name)?;
-            } else {
-                failed += 1;
-                writeln!(out, "  ✗ {} ({ms} ms)", case.name)?;
-                for failure in failures {
-                    writeln!(out, "      {failure}")?;
-                }
-            }
-        }
+        let tally = run_file(&client, file, cli_vars, &mut out).await?;
+        total.passed += tally.passed;
+        total.failed += tally.failed;
+        total.skipped += tally.skipped;
     }
 
     writeln!(
         out,
-        "\n{} tests: {passed} passed, {failed} failed",
-        passed + failed
+        "\n{} tests: {} passed, {} failed, {} skipped",
+        total.passed + total.failed + total.skipped,
+        total.passed,
+        total.failed,
+        total.skipped
     )?;
-    Ok(failed == 0)
+    Ok(total.failed == 0)
+}
+
+/// Runs one file's tests in order, handing saved variables forward.
+async fn run_file(
+    client: &Client,
+    file: &TestFile,
+    cli_vars: &Vars,
+    out: &mut impl Write,
+) -> Result<Tally> {
+    // Each file starts from its own [vars]; --var wins, so the same file
+    // can be pointed at another server.
+    let mut vars = file.vars.clone();
+    vars.extend(cli_vars.clone());
+    // Variables that a failed or skipped test would have saved.
+    let mut unavailable: HashSet<String> = HashSet::new();
+    let mut tally = Tally::default();
+
+    for case in &file.tests {
+        let needs = case.variables_used();
+        if let Some(name) = needs.iter().find(|name| unavailable.contains(*name)) {
+            tally.skipped += 1;
+            writeln!(
+                out,
+                "  - {} (skipped: needs {{{{{name}}}}} from a test that did not pass)",
+                case.name
+            )?;
+            unavailable.extend(case.save.keys().cloned());
+            continue;
+        }
+
+        let started = Instant::now();
+        let failures = match run_case(client, case, &vars).await {
+            Ok(saved) => {
+                vars.extend(saved);
+                Vec::new()
+            }
+            Err(failures) => failures,
+        };
+        let ms = started.elapsed().as_millis();
+
+        if failures.is_empty() {
+            tally.passed += 1;
+            writeln!(out, "  ✓ {} ({ms} ms)", case.name)?;
+        } else {
+            tally.failed += 1;
+            unavailable.extend(case.save.keys().cloned());
+            writeln!(out, "  ✗ {} ({ms} ms)", case.name)?;
+            for failure in failures {
+                writeln!(out, "      {failure}")?;
+            }
+        }
+    }
+    Ok(tally)
+}
+
+/// Runs one test. Ok holds the variables it saved; Err lists what went wrong.
+async fn run_case(client: &Client, case: &TestCase, vars: &Vars) -> Result<Vars, Vec<String>> {
+    let case = case.render(vars).map_err(|e| vec![format!("{e:#}")])?;
+    let response = execute(client, &case)
+        .await
+        // Could not get a response at all (DNS, refused, timeout...).
+        .map_err(|e| vec![format!("{e:#}")])?;
+    let failures = check(&case.expect, &response);
+    if !failures.is_empty() {
+        return Err(failures);
+    }
+    save(&case.save, &response).map_err(|failure| vec![failure])
+}
+
+/// Picks the `save` values out of a JSON response body.
+fn save(save: &BTreeMap<String, String>, response: &Response) -> Result<Vars, String> {
+    if save.is_empty() {
+        return Ok(Vars::new());
+    }
+    let body: Value = serde_json::from_str(&response.body)
+        .map_err(|e| format!("save: body is not valid JSON ({e})"))?;
+    save.iter()
+        .map(|(name, pointer)| match body.pointer(pointer) {
+            Some(value) => Ok((name.clone(), value.clone())),
+            None => Err(format!("save {name}: {pointer} not found in response")),
+        })
+        .collect()
 }
 
 /// Sends one test's request and collects the response.
@@ -87,21 +173,25 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    /// A tiny HTTP server on localhost that answers every request with `body`.
-    /// Localhost works inside the Nix sandbox, so these tests stay hermetic.
-    async fn serve_json(body: &'static str) -> String {
+    /// A tiny HTTP server on localhost. `respond` gets the request path and
+    /// returns a JSON body. Localhost works inside the Nix sandbox, so these
+    /// tests stay hermetic.
+    async fn serve(respond: fn(&str) -> String) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
         tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut buf = [0u8; 4096];
-                let _ = socket.read(&mut buf).await;
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let path = request.split_whitespace().nth(1).unwrap_or("/");
+                let body = respond(path);
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = socket.write_all(reply.as_bytes()).await;
                 // Read until the client hangs up, so the reply is not cut off.
                 while matches!(socket.read(&mut buf).await, Ok(n) if n > 0) {}
@@ -110,13 +200,30 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// Answers with the path it was asked for, plus an id.
+    fn echo_path(path: &str) -> String {
+        format!(r#"{{"id":7,"path":"{path}"}}"#)
+    }
+
     fn one_test(toml: &str) -> TestCase {
         TestFile::parse(toml).unwrap().tests.remove(0)
     }
 
+    /// Runs a test file with `{{base}}` set to `base`; returns the tally and output.
+    async fn run(toml: &str, base: &str) -> (Tally, String) {
+        let file = TestFile::parse(toml).unwrap();
+        let cli_vars = Vars::from([("base".to_string(), Value::from(base))]);
+        file.check_variables(&cli_vars).unwrap();
+        let mut out = Vec::new();
+        let tally = run_file(&Client::new(), &file, &cli_vars, &mut out)
+            .await
+            .unwrap();
+        (tally, String::from_utf8(out).unwrap())
+    }
+
     #[tokio::test]
     async fn passing_test_against_local_server() {
-        let url = serve_json(r#"{"id":7,"name":"alice"}"#).await;
+        let url = serve(|_| r#"{"id":7,"name":"alice"}"#.to_string()).await;
         let case = one_test(&format!(
             r#"
             [[test]]
@@ -134,7 +241,7 @@ mod tests {
 
     #[tokio::test]
     async fn failing_test_against_local_server() {
-        let url = serve_json(r#"{"id":7}"#).await;
+        let url = serve(|_| r#"{"id":7}"#.to_string()).await;
         let case = one_test(&format!(
             r#"
             [[test]]
@@ -167,5 +274,92 @@ mod tests {
             .unwrap();
         let case = one_test(&format!("[[test]]\nname = \"x\"\nurl = \"http://{addr}\""));
         assert!(execute(&Client::new(), &case).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn saved_value_is_used_by_later_test() {
+        let base = serve(echo_path).await;
+        let (tally, output) = run(
+            r#"
+            [[test]]
+            name = "create"
+            method = "POST"
+            url = "{{base}}/users"
+            save = { user_id = "/id" }
+
+            [[test]]
+            name = "fetch"
+            url = "{{base}}/users/{{user_id}}"
+            expect.json = { "/path" = "/users/7", "/id" = "{{user_id}}" }
+            "#,
+            &base,
+        )
+        .await;
+        assert_eq!(
+            tally,
+            Tally {
+                passed: 2,
+                failed: 0,
+                skipped: 0
+            },
+            "{output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_needing_a_value_from_a_failed_test_is_skipped() {
+        let base = serve(echo_path).await;
+        let (tally, output) = run(
+            r#"
+            [[test]]
+            name = "create"
+            url = "{{base}}/users"
+            expect.status = 201
+            save = { user_id = "/id" }
+
+            [[test]]
+            name = "fetch"
+            url = "{{base}}/users/{{user_id}}"
+
+            [[test]]
+            name = "independent"
+            url = "{{base}}/health"
+            "#,
+            &base,
+        )
+        .await;
+        assert_eq!(
+            tally,
+            Tally {
+                passed: 1,
+                failed: 1,
+                skipped: 1
+            },
+            "{output}"
+        );
+        assert!(
+            output.contains("  - fetch (skipped: needs {{user_id}} from a test that did not pass)"),
+            "{output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_save_value_fails_the_test() {
+        let base = serve(echo_path).await;
+        let (tally, output) = run(
+            r#"
+            [[test]]
+            name = "create"
+            url = "{{base}}/users"
+            save = { token = "/token" }
+            "#,
+            &base,
+        )
+        .await;
+        assert_eq!(tally.failed, 1, "{output}");
+        assert!(
+            output.contains("save token: /token not found in response"),
+            "{output}"
+        );
     }
 }

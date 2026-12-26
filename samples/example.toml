@@ -1,5 +1,9 @@
 # Run with: api-tester test samples/example.toml
 # These tests use the internet (example.com and postman-echo.com).
+# Point them at another echo server with: --var echo=http://localhost:8080
+
+[vars]
+echo = "https://postman-echo.com"
 
 [[test]]
 name = "home page loads"
@@ -12,10 +16,30 @@ body_contains = "Example Domain"
 [[test]]
 name = "echo returns the JSON we sent"
 method = "POST"
-url = "https://postman-echo.com/post"
+url = "{{echo}}/post"
 json = { hello = "world", count = 3 }
+# Keep values from this response for the tests below.
+save = { greeting = "/json/hello", count = "/json/count" }
 
 [test.expect]
 status = 200
 headers = { content-type = "application/json; charset=utf-8" }
 json = { "/json/hello" = "world", "/json/count" = 3 }
+
+[[test]]
+name = "saved values go into the URL"
+url = "{{echo}}/get?greeting={{greeting}}&count={{count}}"
+
+[test.expect]
+status = 200
+# Query strings are always text, so count comes back as "3", not 3.
+json = { "/args/greeting" = "world", "/args/count" = "3" }
+
+[[test]]
+name = "a saved number keeps its type in JSON"
+method = "POST"
+url = "{{echo}}/post"
+json = { count = "{{count}}" }
+
+[test.expect]
+json = { "/json/count" = 3 }

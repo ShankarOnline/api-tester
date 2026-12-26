@@ -1,6 +1,7 @@
 mod check;
 mod runner;
 mod testfile;
+mod vars;
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -33,6 +34,10 @@ struct TestArgs {
     /// Test files (.toml) to run.
     #[arg(required = true)]
     files: Vec<PathBuf>,
+
+    /// Set a variable, overriding [vars] in the files. Repeat for more.
+    #[arg(long = "var", value_name = "NAME=VALUE", value_parser = vars::parse_cli_var)]
+    vars: Vec<(String, serde_json::Value)>,
 
     /// Give up on each request after this many seconds.
     #[arg(long, default_value_t = 30)]
@@ -67,15 +72,19 @@ async fn main() -> Result<ExitCode> {
     let result = match cli.command {
         Command::Send(args) => send(args).await.map(|()| ExitCode::SUCCESS),
         // Exit code 1 when any test fails, so scripts and CI can tell.
-        Command::Test(args) => runner::run_files(&args.files, Duration::from_secs(args.timeout))
-            .await
-            .map(|all_passed| {
-                if all_passed {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::FAILURE
-                }
-            }),
+        Command::Test(args) => runner::run_files(
+            &args.files,
+            &args.vars.into_iter().collect(),
+            Duration::from_secs(args.timeout),
+        )
+        .await
+        .map(|all_passed| {
+            if all_passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }),
     };
     match result {
         // The reader went away (e.g. `| head`): not an error for us.
