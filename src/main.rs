@@ -1,9 +1,11 @@
+mod catcher;
 mod check;
 mod runner;
 mod testfile;
 mod vars;
 
 use std::io::{self, Write};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -27,6 +29,24 @@ enum Command {
     Send(SendArgs),
     /// Run the tests in one or more test files.
     Test(TestArgs),
+    /// Print every request sent to a local server (catch your app's webhooks).
+    Catch(CatchArgs),
+}
+
+#[derive(Args)]
+struct CatchArgs {
+    /// Port to listen on (0 picks a free one).
+    #[arg(short, long, default_value_t = 7878)]
+    port: u16,
+
+    /// Address to listen on. Use 0.0.0.0 to accept requests from other
+    /// machines or from containers.
+    #[arg(long, default_value = "127.0.0.1")]
+    host: IpAddr,
+
+    /// Status code to answer every request with.
+    #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u16).range(100..=599))]
+    status: u16,
 }
 
 #[derive(Args)]
@@ -85,6 +105,7 @@ async fn main() -> Result<ExitCode> {
                 ExitCode::FAILURE
             }
         }),
+        Command::Catch(args) => catch(args).await.map(|()| ExitCode::SUCCESS),
     };
     match result {
         // The reader went away (e.g. `| head`): not an error for us.
@@ -97,6 +118,12 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<io::Error>()
         .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+}
+
+async fn catch(args: CatchArgs) -> Result<()> {
+    // The range check above means this cannot fail; `?` keeps it honest anyway.
+    let status = axum::http::StatusCode::from_u16(args.status)?;
+    catcher::run(SocketAddr::new(args.host, args.port), status).await
 }
 
 async fn send(args: SendArgs) -> Result<()> {
