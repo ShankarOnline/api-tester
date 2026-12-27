@@ -1,0 +1,18 @@
+# A webhook recorded by `api-tester catch --record`.
+# Send it again with `api-tester replay FILE --to URL`, or `replay = "FILE"`
+# in a test. `body` is exactly what arrived: signatures are computed over it.
+#
+# (This sample was written by hand in the same format; the payment provider,
+# ids and signature are made up.)
+
+method = "POST"
+path = "/hooks/payments"
+body = '{"id":"evt_001","type":"payment.succeeded","data":{"id":"pay_123","amount":2500,"currency":"inr"}}'
+
+[headers]
+accept = "*/*"
+content-length = "98"
+content-type = "application/json"
+host = "127.0.0.1:7878"
+user-agent = "ExamplePay-Webhooks/1.0"
+x-examplepay-signature = "t=1767225600,v1=made-up-signature"

@@ -1,5 +1,6 @@
 mod catcher;
 mod check;
+mod fixture;
 mod runner;
 mod testfile;
 mod vars;
@@ -31,6 +32,23 @@ enum Command {
     Test(TestArgs),
     /// Print every request sent to a local server (catch your app's webhooks).
     Catch(CatchArgs),
+    /// Send recorded webhooks (from `catch --record`) to a URL again.
+    Replay(ReplayArgs),
+}
+
+#[derive(Args)]
+struct ReplayArgs {
+    /// Fixture files to send, in order.
+    #[arg(required = true)]
+    fixtures: Vec<PathBuf>,
+
+    /// Where to send them, like http://localhost:3000/webhooks/stripe.
+    #[arg(long, value_name = "URL")]
+    to: String,
+
+    /// Give up on each request after this many seconds.
+    #[arg(long, default_value_t = 30)]
+    timeout: u64,
 }
 
 #[derive(Args)]
@@ -47,6 +65,10 @@ struct CatchArgs {
     /// Status code to answer every request with.
     #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u16).range(100..=599))]
     status: u16,
+
+    /// Also save every request in this folder, one fixture file each.
+    #[arg(long, value_name = "DIR")]
+    record: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -106,6 +128,7 @@ async fn main() -> Result<ExitCode> {
             }
         }),
         Command::Catch(args) => catch(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Replay(args) => replay(args).await,
     };
     match result {
         // The reader went away (e.g. `| head`): not an error for us.
@@ -123,7 +146,45 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
 async fn catch(args: CatchArgs) -> Result<()> {
     // The range check above means this cannot fail; `?` keeps it honest anyway.
     let status = axum::http::StatusCode::from_u16(args.status)?;
-    catcher::run(SocketAddr::new(args.host, args.port), status).await
+    catcher::run(
+        SocketAddr::new(args.host, args.port),
+        status,
+        args.record.as_deref(),
+    )
+    .await
+}
+
+/// Sends each fixture and prints the answer's status. Exit code 1 if any
+/// answer is not a success (2xx), so a script can tell.
+async fn replay(args: ReplayArgs) -> Result<ExitCode> {
+    // Load them all first, so a broken file fails before anything is sent.
+    let fixtures = args
+        .fixtures
+        .iter()
+        .map(|path| Ok((path, fixture::Fixture::load(path)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(args.timeout))
+        .build()?;
+
+    let mut out = io::stdout().lock();
+    let mut all_ok = true;
+    for (path, fixture) in fixtures {
+        let method = fixture.method()?;
+        let response = fixture
+            .request(&client, method.clone(), &args.to)?
+            .send()
+            .await
+            .with_context(|| format!("sending {} to {} failed", path.display(), args.to))?;
+        let status = response.status();
+        all_ok &= status.is_success();
+        writeln!(out, "{status}  {method} {}  <- {}", args.to, path.display())?;
+    }
+    Ok(if all_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 async fn send(args: SendArgs) -> Result<()> {

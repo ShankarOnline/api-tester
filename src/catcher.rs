@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -13,6 +14,8 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+
+use crate::fixture::Fixture;
 
 /// Webhook bodies larger than this are refused (413).
 const MAX_BODY: usize = 10 * 1024 * 1024;
@@ -119,8 +122,14 @@ async fn catch(
     shared.status
 }
 
-/// Runs the catcher and prints every request until Ctrl+C.
-pub async fn run(addr: SocketAddr, status: StatusCode) -> Result<()> {
+/// Runs the catcher and prints every request until Ctrl+C. With `record`,
+/// also saves each one there as a fixture file.
+pub async fn run(addr: SocketAddr, status: StatusCode, record: Option<&Path>) -> Result<()> {
+    if let Some(dir) = record {
+        // Fail now, not on the first webhook.
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("could not create {}", dir.display()))?;
+    }
     let mut catcher = start(addr, status).await?;
     let (local, requests) = (catcher.addr, &mut catcher.requests);
     let started = Instant::now();
@@ -136,6 +145,9 @@ pub async fn run(addr: SocketAddr, status: StatusCode) -> Result<()> {
             "Listening on every network interface: use this machine's address from other devices."
         )?;
     }
+    if let Some(dir) = record {
+        writeln!(out, "Recording every request to {}/", dir.display())?;
+    }
     writeln!(out)?;
 
     let mut count = 0;
@@ -144,6 +156,13 @@ pub async fn run(addr: SocketAddr, status: StatusCode) -> Result<()> {
             Some(captured) = requests.recv() => {
                 count += 1;
                 write!(out, "{}", format_captured(count, &captured, started))?;
+                if let Some(dir) = record {
+                    // A full disk should not stop the catcher: say so, go on.
+                    match Fixture::from_captured(&captured).save_in(dir) {
+                        Ok(path) => writeln!(out, "  saved as {}\n", path.display())?,
+                        Err(e) => writeln!(out, "  NOT saved: {e:#}\n")?,
+                    }
+                }
                 out.flush()?;
             }
             _ = tokio::signal::ctrl_c() => break,

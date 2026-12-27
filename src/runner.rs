@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use axum::http::StatusCode;
 use reqwest::Client;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -219,10 +220,18 @@ fn save(save: &BTreeMap<String, String>, response: &Response) -> Result<Vars, St
 
 /// Sends one test's request and collects the response.
 async fn execute(client: &Client, case: &TestCase) -> Result<Response> {
-    let mut request = client.request(case.method()?, &case.url);
+    let mut request = match &case.replayed {
+        // The recorded headers and exact body; the test says where to send it.
+        Some(fixture) => fixture.request(client, case.method()?, &case.url)?,
+        None => client.request(case.method()?, &case.url),
+    };
+    // `headers()` replaces any header of the same name, where `header()`
+    // would add a second one: a test's headers win over recorded ones.
+    let mut headers = HeaderMap::new();
     for (name, value) in &case.headers {
-        request = request.header(name, value);
+        headers.insert(HeaderName::try_from(name)?, HeaderValue::try_from(value)?);
     }
+    request = request.headers(headers);
     if let Some(body) = &case.body {
         request = request.body(body.clone());
     }
@@ -621,5 +630,57 @@ mod tests {
             output.contains("webhook: no webhook arrived within 0.3s"),
             "{output}"
         );
+    }
+
+    // --- Replaying recorded webhooks --------------------------------------
+
+    #[tokio::test]
+    async fn replay_sample_passes_offline() {
+        // Sends the recorded fixture to the file's own catcher, then checks
+        // that what arrived matches the recording (plus the added header).
+        let file = TestFile::load(std::path::Path::new("samples/replay.toml")).unwrap();
+        let mut out = Vec::new();
+        let tally = run_file(&Client::new(), &file, &Vars::new(), &mut out)
+            .await
+            .unwrap();
+        let output = String::from_utf8(out).unwrap();
+        assert_eq!(
+            tally,
+            Tally {
+                passed: 1,
+                failed: 0,
+                skipped: 0
+            },
+            "{output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_headers_replace_recorded_ones() {
+        let dir = crate::fixture::tests::temp_dir();
+        std::fs::write(
+            dir.join("hook.toml"),
+            "method = \"POST\"\npath = \"/\"\nbody = \"{}\"\n\
+             [headers]\nx-signature = \"old\"\nhost = \"elsewhere:1\"",
+        )
+        .unwrap();
+        let text = r#"
+            [[test]]
+            name = "re-signed"
+            replay = "hook.toml"
+            url = "{{catcher}}/in"
+            headers = { x-signature = "new" }
+            [test.webhook]
+            headers = { x-signature = "new" }
+        "#;
+        let file = TestFile::parse_in(text, &dir).unwrap();
+        let mut out = Vec::new();
+        let tally = run_file(&Client::new(), &file, &Vars::new(), &mut out)
+            .await
+            .unwrap();
+        let output = String::from_utf8(out).unwrap();
+        // Had both been sent, the check would see the first ("old") and fail.
+        assert_eq!(tally.passed, 1, "{output}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

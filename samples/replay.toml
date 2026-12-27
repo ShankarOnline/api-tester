@@ -1,0 +1,30 @@
+# Replaying recorded webhooks: test a webhook handler offline, with real
+# payloads, no payment provider (or internet) needed.
+#
+# 1. Record what a provider sends while you click through its test mode:
+#      api-tester catch --record samples/fixtures
+# 2. Point a test at the file. `replay` sends its method, headers and exact
+#    body to the test's `url`; the usual [test.expect] checks the answer.
+#
+#   api-tester test samples/replay.toml
+#
+# `replay` paths are relative to this file.
+
+[[test]]
+name = "handler accepts a recorded payment webhook"
+replay = "fixtures/001-post-hooks-payments.toml"
+# With a real app this would be its webhook endpoint, e.g.
+#   url = "{{app}}/webhooks/payments"
+# Here it goes to this file's own catcher, so the sample runs anywhere.
+url = "{{catcher}}/hooks/payments"
+# Added to the recorded headers (or replacing one of the same name).
+headers = { x-replayed-by = "api-tester" }
+expect.status = 200
+
+# Only here because the request went to the catcher: shows that what
+# arrived is exactly what was recorded.
+[test.webhook]
+method = "POST"
+headers = { x-examplepay-signature = "t=1767225600,v1=made-up-signature", x-replayed-by = "api-tester" }
+body_contains = '"amount":2500,"currency":"inr"'
+json = { "/type" = "payment.succeeded", "/data/id" = "pay_123" }

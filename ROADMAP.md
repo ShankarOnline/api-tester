@@ -16,7 +16,7 @@ replayable offline.**
       your app *sends*, with no public URL needed
 - [x] **Wait for a webhook in a test**: e.g. `POST /payments`, then expect
       `payment.succeeded` within 10 s and assert on its body
-- [ ] **Record and replay webhooks**: save captured webhooks as fixtures in the
+- [x] **Record and replay webhooks**: save captured webhooks as fixtures in the
       repo and replay them in tests offline (hermetic)
 - [ ] **Signature checks**: verify and re-sign HMAC signatures (Stripe, GitHub,
       Shopify, …)

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use reqwest::Method;
@@ -10,6 +10,7 @@ use reqwest::header::{HeaderName, HeaderValue};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::fixture::Fixture;
 use crate::vars::{self, Vars};
 
 /// A whole test file: variables and a list of `[[test]]` tables.
@@ -126,9 +127,17 @@ impl Webhook {
 #[serde(deny_unknown_fields)]
 pub struct TestCase {
     pub name: String,
-    #[serde(default = "default_method")]
-    method: String,
+    /// GET if left out, or the recorded method when replaying.
+    method: Option<String>,
     pub url: String,
+    /// A fixture file (from `catch --record`) to send instead of `body` or
+    /// `json`, relative to the test file. Its body is sent exactly as
+    /// recorded: placeholders in it are not filled in, as that would break
+    /// signatures. `headers` here are added to (or replace) the recorded ones.
+    replay: Option<PathBuf>,
+    /// The fixture `replay` names, read when the file is loaded.
+    #[serde(skip)]
+    pub replayed: Option<Fixture>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     /// Raw request body.
@@ -159,27 +168,32 @@ pub struct Expect {
     pub json: BTreeMap<String, Value>,
 }
 
-fn default_method() -> String {
-    "GET".to_string()
-}
-
 impl TestFile {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("could not read {}", path.display()))?;
-        Self::parse(&text).with_context(|| format!("invalid test file {}", path.display()))
+        let dir = path.parent().unwrap_or(Path::new(""));
+        Self::parse_in(&text, dir).with_context(|| format!("invalid test file {}", path.display()))
     }
 
+    /// Parses a test file; `replay` paths are taken from the current folder.
+    #[cfg(test)]
     pub fn parse(text: &str) -> Result<Self> {
-        let file: TestFile = toml::from_str(text)?;
+        Self::parse_in(text, Path::new(""))
+    }
+
+    /// Parses a test file whose `replay` paths are relative to `dir`.
+    pub fn parse_in(text: &str, dir: &Path) -> Result<Self> {
+        let mut file: TestFile = toml::from_str(text)?;
         if file.tests.is_empty() {
             bail!("no [[test]] entries found");
         }
         for name in file.vars.keys() {
             check_name(name).context("in [vars]")?;
         }
-        for case in &file.tests {
-            case.validate()
+        for case in &mut file.tests {
+            case.load_replay(dir)
+                .and_then(|()| case.validate())
                 .with_context(|| format!("in test {:?}", case.name))?;
         }
         Ok(file)
@@ -237,8 +251,20 @@ fn check_name(name: &str) -> Result<()> {
 impl TestCase {
     /// The HTTP method; "post" and "POST" both work.
     pub fn method(&self) -> Result<Method> {
-        Method::from_bytes(self.method.to_uppercase().as_bytes())
-            .with_context(|| format!("bad method {:?}", self.method))
+        let name = match (&self.method, &self.replayed) {
+            (Some(method), _) => method.as_str(),
+            (None, Some(fixture)) => fixture.method.as_str(),
+            (None, None) => "GET",
+        };
+        Method::from_bytes(name.to_uppercase().as_bytes())
+            .with_context(|| format!("bad method {name:?}"))
+    }
+
+    fn load_replay(&mut self, dir: &Path) -> Result<()> {
+        if let Some(path) = &self.replay {
+            self.replayed = Some(Fixture::load(&dir.join(path))?);
+        }
+        Ok(())
     }
 
     /// Catches mistakes when the file is loaded, before any request is sent.
@@ -246,6 +272,9 @@ impl TestCase {
         self.method()?;
         if self.body.is_some() && self.json.is_some() {
             bail!("set `body` or `json`, not both");
+        }
+        if self.replay.is_some() && (self.body.is_some() || self.json.is_some()) {
+            bail!("`replay` sends the recorded body: leave out `body` and `json`");
         }
         for (name, value) in &self.headers {
             HeaderName::try_from(name).with_context(|| format!("bad header name {name:?}"))?;
@@ -386,6 +415,53 @@ mod tests {
         let file = TestFile::parse(include_str!("../samples/webhook.toml")).unwrap();
         assert_eq!(file.tests.len(), 1);
         file.check_variables(&Vars::new()).unwrap();
+    }
+
+    #[test]
+    fn replay_sample_is_valid_and_its_fixture_is_loaded() {
+        let file = TestFile::load(Path::new("samples/replay.toml")).unwrap();
+        let case = &file.tests[0];
+        let fixture = case.replayed.as_ref().expect("fixture loaded");
+        assert_eq!(fixture.path, "/hooks/payments");
+        // No `method` in the test: the recorded one is used.
+        assert_eq!(case.method().unwrap(), Method::POST);
+        file.check_variables(&Vars::new()).unwrap();
+    }
+
+    #[test]
+    fn replay_paths_are_relative_to_the_test_file() {
+        let dir = crate::fixture::tests::temp_dir();
+        std::fs::create_dir(dir.join("fixtures")).unwrap();
+        std::fs::write(
+            dir.join("fixtures/hook.toml"),
+            "method = \"PUT\"\npath = \"/x\"\nbody = \"hi\"",
+        )
+        .unwrap();
+        let test = "[[test]]\nname = \"a\"\nurl = \"http://x\"\nreplay = \"fixtures/hook.toml\"\n";
+        std::fs::write(dir.join("t.toml"), test).unwrap();
+        let file = TestFile::load(&dir.join("t.toml")).unwrap();
+        assert_eq!(file.tests[0].method().unwrap(), Method::PUT);
+
+        // The test's own method wins over the recorded one.
+        std::fs::write(dir.join("t.toml"), format!("{test}method = \"POST\"\n")).unwrap();
+        let file = TestFile::load(&dir.join("t.toml")).unwrap();
+        assert_eq!(file.tests[0].method().unwrap(), Method::POST);
+
+        // A missing fixture names the file it looked for.
+        std::fs::remove_file(dir.join("fixtures/hook.toml")).unwrap();
+        let err = format!("{:#}", TestFile::load(&dir.join("t.toml")).unwrap_err());
+        assert!(err.contains("fixtures/hook.toml"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replay_cannot_have_its_own_body() {
+        let dir = crate::fixture::tests::temp_dir();
+        std::fs::write(dir.join("hook.toml"), "method = \"POST\"\npath = \"/\"").unwrap();
+        let text = "[[test]]\nname = \"a\"\nurl = \"http://x\"\nreplay = \"hook.toml\"\njson = {}";
+        let err = format!("{:#}", TestFile::parse_in(text, &dir).unwrap_err());
+        assert!(err.contains("leave out `body` and `json`"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     const CHAIN: &str = r#"
