@@ -1,10 +1,13 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import type { Webhook } from "./types";
 
-  let { webhook, onsave, oncopy }: {
+  let { webhook, onsave, oncopy, children }: {
     webhook: Webhook;
     onsave: (w: Webhook) => void;
     oncopy: (text: string) => void;
+    /** Shown under the title: the replay panel. */
+    children?: Snippet;
   } = $props();
 
   /** Pretty JSON when the body is JSON; otherwise the text as it came. */
@@ -28,6 +31,7 @@
     </div>
   </div>
   <p class="meta">From {webhook.from} at {new Date(webhook.receivedMs).toLocaleString()}</p>
+  {@render children?.()}
 
   <h3>Headers <span class="count">{webhook.headers.length}</span></h3>
   <table>

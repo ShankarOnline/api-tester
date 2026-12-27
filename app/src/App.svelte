@@ -2,9 +2,10 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
-  import type { Webhook } from "./lib/types";
+  import type { Scheme, Webhook } from "./lib/types";
   import WebhookList from "./lib/WebhookList.svelte";
   import WebhookDetail from "./lib/WebhookDetail.svelte";
+  import ReplayPanel from "./lib/ReplayPanel.svelte";
 
   let host = $state("127.0.0.1");
   let port = $state(7878);
@@ -17,6 +18,14 @@
   let webhooks = $state<Webhook[]>([]);
   let selectedId = $state<number | null>(null);
   let filter = $state("");
+
+  // Replay settings, shared by every webhook. The URL and scheme are
+  // remembered between runs; the secret never leaves memory.
+  let replayTarget = $state(localStorage.getItem("replayTarget") ?? "");
+  let replayScheme = $state<Scheme>((localStorage.getItem("replayScheme") as Scheme | null) ?? "");
+  let replaySecret = $state("");
+  $effect(() => localStorage.setItem("replayTarget", replayTarget));
+  $effect(() => localStorage.setItem("replayScheme", replayScheme));
 
   const shown = $derived(
     filter.trim()
@@ -122,7 +131,9 @@
 
     <section class="detail" aria-label="Selected webhook">
       {#if selected}
-        <WebhookDetail webhook={selected} onsave={save} oncopy={copy} />
+        <WebhookDetail webhook={selected} onsave={save} oncopy={copy}>
+          <ReplayPanel webhook={selected} bind:target={replayTarget} bind:scheme={replayScheme} bind:secret={replaySecret} />
+        </WebhookDetail>
       {:else if url}
         <div class="empty">
           <h2>Waiting for webhooks…</h2>

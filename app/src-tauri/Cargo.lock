@@ -1459,11 +1459,13 @@ dependencies = [
  "api-tester",
  "bytes",
  "http",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tokio",
 ]
 
 [[package]]
