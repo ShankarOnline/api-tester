@@ -2,15 +2,19 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use axum::http::StatusCode;
 use reqwest::Client;
 use serde_json::Value;
+use tokio::sync::mpsc;
 
+use crate::catcher::{self, Captured};
 use crate::check::{Response, check};
-use crate::testfile::{TestCase, TestFile};
+use crate::testfile::{CATCHER_VAR, TestCase, TestFile, Webhook};
 use crate::vars::Vars;
 
 /// How many tests passed, failed or were skipped.
@@ -65,9 +69,22 @@ async fn run_file(
     cli_vars: &Vars,
     out: &mut impl Write,
 ) -> Result<Tally> {
-    // Each file starts from its own [vars]; --var wins, so the same file
-    // can be pointed at another server.
+    // Each file starts from its own [vars], then {{catcher}}; --var wins over
+    // both, so the same file can be pointed at another server (or tell an app
+    // in a container to reach the catcher at host.docker.internal).
     let mut vars = file.vars.clone();
+    // A file whose tests wait for webhooks gets its own catcher. It stops
+    // when `catcher` is dropped at the end of this function.
+    let mut catcher = match file.catcher_config() {
+        Some(cfg) => {
+            let running = catcher::start(SocketAddr::new(cfg.host, cfg.port), StatusCode::OK)
+                .await
+                .context("could not start the webhook catcher")?;
+            vars.insert(CATCHER_VAR.to_string(), Value::from(running.url()));
+            Some(running)
+        }
+        None => None,
+    };
     vars.extend(cli_vars.clone());
     // Variables that a failed or skipped test would have saved.
     let mut unavailable: HashSet<String> = HashSet::new();
@@ -87,7 +104,7 @@ async fn run_file(
         }
 
         let started = Instant::now();
-        let failures = match run_case(client, case, &vars).await {
+        let failures = match run_case(client, case, &vars, catcher.as_mut()).await {
             Ok(saved) => {
                 vars.extend(saved);
                 Vec::new()
@@ -112,17 +129,77 @@ async fn run_file(
 }
 
 /// Runs one test. Ok holds the variables it saved; Err lists what went wrong.
-async fn run_case(client: &Client, case: &TestCase, vars: &Vars) -> Result<Vars, Vec<String>> {
+async fn run_case(
+    client: &Client,
+    case: &TestCase,
+    vars: &Vars,
+    mut catcher: Option<&mut catcher::Running>,
+) -> Result<Vars, Vec<String>> {
     let case = case.render(vars).map_err(|e| vec![format!("{e:#}")])?;
+    // Webhooks that arrived before this request cannot be the one it causes.
+    if let Some(c) = catcher.as_deref_mut() {
+        while c.requests.try_recv().is_ok() {}
+    }
     let response = execute(client, &case)
         .await
         // Could not get a response at all (DNS, refused, timeout...).
         .map_err(|e| vec![format!("{e:#}")])?;
-    let failures = check(&case.expect, &response);
+    let mut failures = check(&case.expect, &response);
+    if let Some(webhook) = &case.webhook {
+        match catcher {
+            Some(c) => failures.extend(wait_for_webhook(&mut c.requests, webhook).await),
+            None => failures.push("webhook: no catcher is running".to_string()),
+        }
+    }
     if !failures.is_empty() {
         return Err(failures);
     }
     save(&case.save, &response).map_err(|failure| vec![failure])
+}
+
+/// Waits for the webhook a test expects, then checks it. Others that arrive
+/// meanwhile are ignored, but named if it never comes: a wrong path or method
+/// is the usual reason.
+async fn wait_for_webhook(
+    requests: &mut mpsc::Receiver<Captured>,
+    webhook: &Webhook,
+) -> Vec<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs_f64(webhook.within);
+    let mut ignored = Vec::new();
+    loop {
+        match tokio::time::timeout_at(deadline, requests.recv()).await {
+            Ok(Some(got)) if webhook.matches(&got.method, got.uri.path()) => {
+                let response = Response {
+                    status: 0, // not checked: Webhook::expect() has no status
+                    headers: got.headers,
+                    body: String::from_utf8_lossy(&got.body).into_owned(),
+                };
+                return check(&webhook.expect(), &response)
+                    .into_iter()
+                    .map(|failure| format!("webhook {failure}"))
+                    .collect();
+            }
+            Ok(Some(got)) => ignored.push(format!("{} {}", got.method, got.uri.path())),
+            Ok(None) => return vec!["webhook: the catcher stopped".to_string()],
+            Err(_elapsed) => {
+                let mut failure = format!(
+                    "webhook: no {} arrived within {}s",
+                    webhook.describe(),
+                    webhook.within
+                );
+                if !ignored.is_empty() {
+                    let more = ignored.len().saturating_sub(5);
+                    ignored.truncate(5);
+                    failure += &format!(" (ignored, did not match: {}", ignored.join(", "));
+                    if more > 0 {
+                        failure += &format!(" and {more} more");
+                    }
+                    failure.push(')');
+                }
+                return vec![failure];
+            }
+        }
+    }
 }
 
 /// Picks the `save` values out of a JSON response body.
@@ -359,6 +436,189 @@ mod tests {
         assert_eq!(tally.failed, 1, "{output}");
         assert!(
             output.contains("save token: /token not found in response"),
+            "{output}"
+        );
+    }
+
+    // --- Waiting for webhooks ---------------------------------------------
+
+    /// A fake app. POST /pay answers 201 {"id":42} and sends every webhook in
+    /// the request's `send` list ({url, body}): before answering, or with
+    /// `later_ms`, that long after, like a real payment provider.
+    async fn fake_app() -> String {
+        use axum::{Json, Router, routing::post};
+
+        async fn pay(Json(req): Json<Value>) -> (StatusCode, Json<Value>) {
+            let hooks: Vec<(String, Value)> = req["send"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|h| (h["url"].as_str().unwrap().to_string(), h["body"].clone()))
+                .collect();
+            let send = async move {
+                let client = Client::new();
+                for (url, body) in hooks {
+                    client.post(url).json(&body).send().await.unwrap();
+                }
+            };
+            match req["later_ms"].as_u64() {
+                Some(ms) => {
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                        send.await;
+                    });
+                }
+                None => send.await,
+            }
+            (StatusCode::CREATED, Json(serde_json::json!({ "id": 42 })))
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route("/pay", post(pay));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    /// One test that calls /pay, asking for a noise webhook and then a
+    /// payment one, both 100 ms after answering. `webhook` is the body of its
+    /// [test.webhook] table.
+    fn pay_file(payment_type: &str, webhook: &str) -> String {
+        format!(
+            r#"
+            [[test]]
+            name = "pay"
+            method = "POST"
+            url = "{{{{base}}}}/pay"
+            save = {{ payment = "/id" }}
+            [test.expect]
+            status = 201
+            [test.json]
+            later_ms = 100
+            [[test.json.send]]
+            url = "{{{{catcher}}}}/hooks/other"
+            body = {{ type = "noise" }}
+            [[test.json.send]]
+            url = "{{{{catcher}}}}/hooks/payments"
+            body = {{ type = "{payment_type}", id = 42 }}
+            [test.webhook]
+            {webhook}
+
+            [[test]]
+            name = "uses the saved id"
+            url = "{{{{base}}}}/pay/{{{{payment}}}}"
+            "#
+        )
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_matching_webhook() {
+        let app = fake_app().await;
+        let file = pay_file(
+            "payment.succeeded",
+            r#"method = "post"
+            path = "/hooks/payments"
+            within = 5
+            headers = { content-type = "application/json" }
+            json = { "/type" = "payment.succeeded", "/id" = 42 }"#,
+        );
+        let (tally, output) = run(&file, &app).await;
+        assert!(output.contains("✓ pay"), "{output}");
+        // The second test ran rather than being skipped, so the save worked.
+        assert_eq!(
+            tally,
+            Tally {
+                passed: 2,
+                failed: 0,
+                skipped: 0
+            },
+            "{output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn checks_the_webhook_content() {
+        let app = fake_app().await;
+        let file = pay_file(
+            "payment.failed",
+            r#"path = "/hooks/payments"
+            json = { "/type" = "payment.succeeded" }"#,
+        );
+        let (tally, output) = run(&file, &app).await;
+        assert!(
+            output.contains(
+                r#"webhook json /type: expected "payment.succeeded", got "payment.failed""#
+            ),
+            "{output}"
+        );
+        // Its save is not used, so the test after it is skipped.
+        assert_eq!(
+            tally,
+            Tally {
+                passed: 0,
+                failed: 1,
+                skipped: 1
+            },
+            "{output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn names_the_webhooks_it_ignored_when_none_match() {
+        let app = fake_app().await;
+        let file = pay_file(
+            "payment.succeeded",
+            r#"method = "POST"
+            path = "/hooks/refunds"
+            within = 0.5"#,
+        );
+        let started = Instant::now();
+        let (_, output) = run(&file, &app).await;
+        assert!(
+            output.contains(
+                "webhook: no POST /hooks/refunds arrived within 0.5s \
+                 (ignored, did not match: POST /hooks/other, POST /hooks/payments)"
+            ),
+            "{output}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "waited too long"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_earlier_webhook_does_not_count() {
+        let app = fake_app().await;
+        // The first test makes the app send a webhook (before it answers);
+        // the second sends nothing, so must not see that one.
+        let file = r#"
+            [[test]]
+            name = "first"
+            method = "POST"
+            url = "{{base}}/pay"
+            json = { send = [{ url = "{{catcher}}/hooks/payments", body = {} }] }
+
+            [[test]]
+            name = "second"
+            method = "POST"
+            url = "{{base}}/pay"
+            json = {}
+            [test.webhook]
+            within = 0.3
+        "#;
+        let (tally, output) = run(file, &app).await;
+        assert_eq!(
+            tally,
+            Tally {
+                passed: 1,
+                failed: 1,
+                skipped: 0
+            },
+            "{output}"
+        );
+        assert!(
+            output.contains("webhook: no webhook arrived within 0.3s"),
             "{output}"
         );
     }

@@ -14,7 +14,7 @@ replayable offline.**
 - [x] Variables and chaining (use a value from one response in the next request)
 - [x] **Local webhook catcher**: a small `axum` server that receives webhooks
       your app *sends*, with no public URL needed
-- [ ] **Wait for a webhook in a test**: e.g. `POST /payments`, then expect
+- [x] **Wait for a webhook in a test**: e.g. `POST /payments`, then expect
       `payment.succeeded` within 10 s and assert on its body
 - [ ] **Record and replay webhooks**: save captured webhooks as fixtures in the
       repo and replay them in tests offline (hermetic)

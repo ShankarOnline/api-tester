@@ -38,12 +38,38 @@ struct Shared {
     status: StatusCode,
 }
 
-/// Starts listening on `addr` in the background. Returns the real address
-/// (useful with port 0) and a receiver that gets every request, in order.
-pub async fn start(
-    addr: SocketAddr,
-    status: StatusCode,
-) -> Result<(SocketAddr, mpsc::Receiver<Captured>)> {
+/// A catcher running in the background. Dropping it stops the server.
+pub struct Running {
+    /// The real address it listens on (useful with port 0).
+    pub addr: SocketAddr,
+    /// Every request, in the order it arrived.
+    pub requests: mpsc::Receiver<Captured>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Running {
+    /// The URL to send webhooks to. A catcher listening on every interface
+    /// (0.0.0.0) is reached through 127.0.0.1 from this machine.
+    pub fn url(&self) -> String {
+        let ip = if self.addr.ip().is_unspecified() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            self.addr.ip()
+        };
+        format!("http://{}", SocketAddr::new(ip, self.addr.port()))
+    }
+}
+
+impl Drop for Running {
+    // RAII: when the owner goes away (say, a test file has finished), so does
+    // the server, and its port is free again.
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+/// Starts listening on `addr` in the background.
+pub async fn start(addr: SocketAddr, status: StatusCode) -> Result<Running> {
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("could not listen on {addr}"))?;
@@ -57,13 +83,17 @@ pub async fn start(
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(Shared { tx, status });
 
-    tokio::spawn(async move {
+    let server = tokio::spawn(async move {
         let service = app.into_make_service_with_connect_info::<SocketAddr>();
         if let Err(e) = axum::serve(listener, service).await {
             eprintln!("catcher stopped: {e}");
         }
     });
-    Ok((local, rx))
+    Ok(Running {
+        addr: local,
+        requests: rx,
+        server,
+    })
 }
 
 /// Handles every request, whatever its method and path.
@@ -91,7 +121,8 @@ async fn catch(
 
 /// Runs the catcher and prints every request until Ctrl+C.
 pub async fn run(addr: SocketAddr, status: StatusCode) -> Result<()> {
-    let (local, mut requests) = start(addr, status).await?;
+    let mut catcher = start(addr, status).await?;
+    let (local, requests) = (catcher.addr, &mut catcher.requests);
     let started = Instant::now();
     let mut out = io::stdout();
 
@@ -166,14 +197,34 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    async fn catcher(status: StatusCode) -> (String, mpsc::Receiver<Captured>) {
-        let (addr, rx) = start("127.0.0.1:0".parse().unwrap(), status).await.unwrap();
-        (format!("http://{addr}"), rx)
+    async fn catcher(status: StatusCode) -> (String, Running) {
+        let c = start("127.0.0.1:0".parse().unwrap(), status).await.unwrap();
+        (c.url(), c)
+    }
+
+    #[tokio::test]
+    async fn dropping_the_catcher_frees_its_port() {
+        let (base, c) = catcher(StatusCode::OK).await;
+        let addr = c.addr;
+        reqwest::get(&base).await.unwrap();
+        drop(c);
+        tokio::task::yield_now().await;
+        // The same port can be taken again once the old server is gone.
+        let again = start(addr, StatusCode::OK).await.unwrap();
+        assert_eq!(again.addr, addr);
+    }
+
+    #[tokio::test]
+    async fn url_uses_localhost_for_every_interface() {
+        let c = start("0.0.0.0:0".parse().unwrap(), StatusCode::OK)
+            .await
+            .unwrap();
+        assert_eq!(c.url(), format!("http://127.0.0.1:{}", c.addr.port()));
     }
 
     #[tokio::test]
     async fn captures_a_json_webhook() {
-        let (base, mut rx) = catcher(StatusCode::OK).await;
+        let (base, mut c) = catcher(StatusCode::OK).await;
         let response = reqwest::Client::new()
             .post(format!("{base}/hooks/stripe?attempt=1"))
             .header("stripe-signature", "t=1,v1=abc")
@@ -183,25 +234,25 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), 200);
 
-        let c = rx.recv().await.unwrap();
-        assert_eq!(c.method, Method::POST);
-        assert_eq!(c.uri, "/hooks/stripe?attempt=1");
-        assert_eq!(c.headers["stripe-signature"], "t=1,v1=abc");
-        assert_eq!(&c.body[..], br#"{"type":"payment.succeeded","id":7}"#);
-        assert!(c.from.ip().is_loopback());
+        let got = c.requests.recv().await.unwrap();
+        assert_eq!(got.method, Method::POST);
+        assert_eq!(got.uri, "/hooks/stripe?attempt=1");
+        assert_eq!(got.headers["stripe-signature"], "t=1,v1=abc");
+        assert_eq!(&got.body[..], br#"{"type":"payment.succeeded","id":7}"#);
+        assert!(got.from.ip().is_loopback());
     }
 
     #[tokio::test]
     async fn answers_with_the_chosen_status() {
-        let (base, mut rx) = catcher(StatusCode::ACCEPTED).await;
+        let (base, mut c) = catcher(StatusCode::ACCEPTED).await;
         let response = reqwest::get(format!("{base}/anything")).await.unwrap();
         assert_eq!(response.status(), 202);
-        assert_eq!(rx.recv().await.unwrap().method, Method::GET);
+        assert_eq!(c.requests.recv().await.unwrap().method, Method::GET);
     }
 
     #[tokio::test]
     async fn requests_arrive_in_order() {
-        let (base, mut rx) = catcher(StatusCode::OK).await;
+        let (base, mut c) = catcher(StatusCode::OK).await;
         let client = reqwest::Client::new();
         for n in 1..=3 {
             client
@@ -212,13 +263,16 @@ mod tests {
                 .unwrap();
         }
         for n in 1..=3 {
-            assert_eq!(rx.recv().await.unwrap().uri.path(), format!("/item/{n}"));
+            assert_eq!(
+                c.requests.recv().await.unwrap().uri.path(),
+                format!("/item/{n}")
+            );
         }
     }
 
     #[tokio::test]
     async fn refuses_bodies_over_the_limit() {
-        let (base, _rx) = catcher(StatusCode::OK).await;
+        let (base, _c) = catcher(StatusCode::OK).await;
         let response = reqwest::Client::new()
             .post(&base)
             .body(vec![b'x'; MAX_BODY + 1])

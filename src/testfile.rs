@@ -1,6 +1,7 @@
 //! The test file format: what a `.toml` test file looks like, and loading it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -18,8 +19,105 @@ pub struct TestFile {
     /// Variables every test in this file can use as `{{name}}`.
     #[serde(default)]
     pub vars: Vars,
+    /// Where the webhook catcher listens; see `catcher_config`.
+    catcher: Option<CatcherConfig>,
     #[serde(rename = "test", default)]
     pub tests: Vec<TestCase>,
+}
+
+/// Where the webhook catcher listens. Tests reach it as `{{catcher}}`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatcherConfig {
+    /// 0 (the default) takes any free port.
+    #[serde(default)]
+    pub port: u16,
+    /// 0.0.0.0 accepts webhooks from other machines or containers.
+    #[serde(default = "default_host")]
+    pub host: IpAddr,
+}
+
+impl Default for CatcherConfig {
+    fn default() -> Self {
+        Self {
+            port: 0,
+            host: default_host(),
+        }
+    }
+}
+
+fn default_host() -> IpAddr {
+    Ipv4Addr::LOCALHOST.into()
+}
+
+/// A webhook the app should send after a test's request. Only one that
+/// arrives after the request starts, and matches `method` and `path`, counts.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Webhook {
+    /// Match only this method (any, if left out).
+    method: Option<String>,
+    /// Match only this path, like "/hooks/payments" (any, if left out).
+    pub path: Option<String>,
+    /// Seconds to wait for it.
+    #[serde(default = "default_within")]
+    pub within: f64,
+    /// The same checks as `[test.expect]`, on the webhook.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    pub body_contains: Option<String>,
+    #[serde(default)]
+    pub json: BTreeMap<String, Value>,
+}
+
+fn default_within() -> f64 {
+    10.0
+}
+
+impl Webhook {
+    /// True if a webhook with this method and path is the one we wait for.
+    pub fn matches(&self, method: &Method, path: &str) -> bool {
+        self.method
+            .as_ref()
+            .is_none_or(|m| m.eq_ignore_ascii_case(method.as_str()))
+            && self.path.as_deref().is_none_or(|p| p == path)
+    }
+
+    /// What it waits for, in words: "POST /hooks/payments", "webhook to /x".
+    pub fn describe(&self) -> String {
+        match (&self.method, &self.path) {
+            (Some(m), Some(p)) => format!("{} {p}", m.to_uppercase()),
+            (Some(m), None) => format!("{} webhook", m.to_uppercase()),
+            (None, Some(p)) => format!("webhook to {p}"),
+            (None, None) => "webhook".to_string(),
+        }
+    }
+
+    /// Its content checks, in the same form as a response's.
+    pub fn expect(&self) -> Expect {
+        Expect {
+            status: None,
+            headers: self.headers.clone(),
+            body_contains: self.body_contains.clone(),
+            json: self.json.clone(),
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        if let Some(method) = &self.method {
+            Method::from_bytes(method.to_uppercase().as_bytes())
+                .with_context(|| format!("bad method {method:?}"))?;
+        }
+        if !(self.within > 0.0 && self.within <= 600.0) {
+            bail!("within = {} must be between 0 and 600 seconds", self.within);
+        }
+        if let Some(path) = &self.path
+            && !path.starts_with('/')
+        {
+            bail!("path {path:?} must start with /");
+        }
+        self.expect().validate()
+    }
 }
 
 /// One request and what its response should look like.
@@ -43,6 +141,8 @@ pub struct TestCase {
     /// when the test passes, for the tests after it to use.
     #[serde(default)]
     pub save: BTreeMap<String, String>,
+    /// A webhook to wait for after the request.
+    pub webhook: Option<Webhook>,
 }
 
 /// What the response should look like. Anything left out is not checked.
@@ -85,8 +185,19 @@ impl TestFile {
         Ok(file)
     }
 
+    /// Where to run a webhook catcher for this file, if it needs one: when it
+    /// has a `[catcher]` table, or any test waits for a webhook.
+    pub fn catcher_config(&self) -> Option<CatcherConfig> {
+        if self.tests.iter().any(|t| t.webhook.is_some()) {
+            Some(self.catcher.clone().unwrap_or_default())
+        } else {
+            self.catcher.clone()
+        }
+    }
+
     /// Makes sure every `{{name}}` refers to a variable that exists by the
-    /// time its test runs: from `[vars]`, `--var`, or an earlier test's `save`.
+    /// time its test runs: from `[vars]`, `--var`, `{{catcher}}`, or an earlier
+    /// test's `save`.
     pub fn check_variables(&self, cli_vars: &Vars) -> Result<()> {
         let mut known: BTreeSet<&str> = self
             .vars
@@ -94,6 +205,9 @@ impl TestFile {
             .chain(cli_vars.keys())
             .map(String::as_str)
             .collect();
+        if self.catcher_config().is_some() {
+            known.insert(CATCHER_VAR);
+        }
         for case in &self.tests {
             for name in case.variables_used() {
                 if !known.contains(name.as_str()) {
@@ -109,6 +223,9 @@ impl TestFile {
         Ok(())
     }
 }
+
+/// The variable holding the catcher's URL, like "http://127.0.0.1:41234".
+pub const CATCHER_VAR: &str = "catcher";
 
 fn check_name(name: &str) -> Result<()> {
     if !vars::is_valid_name(name) {
@@ -134,78 +251,112 @@ impl TestCase {
             HeaderName::try_from(name).with_context(|| format!("bad header name {name:?}"))?;
             HeaderValue::try_from(value).with_context(|| format!("bad value for header {name}"))?;
         }
-        for pointer in self.expect.json.keys() {
-            if !pointer.starts_with('/') {
-                bail!("expect.json key {pointer:?} must be a JSON Pointer like \"/user/id\"");
-            }
-        }
+        self.expect.validate().context("in [test.expect]")?;
         for (name, pointer) in &self.save {
             check_name(name).context("in save")?;
             if !pointer.starts_with('/') {
                 bail!("save {name} = {pointer:?} must be a JSON Pointer like \"/user/id\"");
             }
         }
+        if let Some(webhook) = &self.webhook {
+            webhook.validate().context("in [test.webhook]")?;
+        }
         Ok(())
     }
 
-    /// Calls `f` with every text field that may hold placeholders.
-    /// Keep in step with `render`.
-    fn for_each_template(&self, f: &mut dyn FnMut(&str)) {
-        f(&self.url);
-        for value in self.headers.values() {
-            f(value);
+    /// Calls `f` on every field that may hold `{{name}}` placeholders. This is
+    /// the one list of them: finding variables and filling them in both use it.
+    fn each_template(&mut self, f: &mut dyn FnMut(Template<'_>) -> Result<()>) -> Result<()> {
+        use Template::{Json, Text};
+        f(Text(&mut self.url))?;
+        for value in self.headers.values_mut() {
+            f(Text(value))?;
         }
-        if let Some(body) = &self.body {
-            f(body);
+        if let Some(body) = &mut self.body {
+            f(Text(body))?;
         }
-        if let Some(json) = &self.json {
-            json_strings(json, f);
+        if let Some(json) = &mut self.json {
+            f(Json(json))?;
         }
-        for value in self.expect.headers.values() {
-            f(value);
+        self.expect.each_template(f)?;
+        if let Some(webhook) = &mut self.webhook {
+            if let Some(path) = &mut webhook.path {
+                f(Text(path))?;
+            }
+            for value in webhook.headers.values_mut() {
+                f(Text(value))?;
+            }
+            if let Some(needle) = &mut webhook.body_contains {
+                f(Text(needle))?;
+            }
+            for value in webhook.json.values_mut() {
+                f(Json(value))?;
+            }
         }
-        if let Some(needle) = &self.expect.body_contains {
-            f(needle);
-        }
-        for value in self.expect.json.values() {
-            json_strings(value, f);
-        }
+        Ok(())
     }
 
     /// The names of all variables this test uses.
     pub fn variables_used(&self) -> BTreeSet<String> {
         let mut names = BTreeSet::new();
-        self.for_each_template(&mut |text| {
-            names.extend(vars::placeholders(text).into_iter().map(str::to_string));
+        let mut add =
+            |text: &str| names.extend(vars::placeholders(text).into_iter().map(str::to_string));
+        // Walking needs `&mut` access, so walk a copy; nothing is changed.
+        let _ = self.clone().each_template(&mut |field| {
+            match field {
+                Template::Text(text) => add(text),
+                Template::Json(json) => json_strings(json, &mut add),
+            }
+            Ok(())
         });
         names
     }
 
     /// A copy of this test with every placeholder filled in.
-    /// Keep in step with `for_each_template`.
     pub fn render(&self, vars: &Vars) -> Result<TestCase> {
-        let text = |s: &str| vars::render(s, vars);
         let mut case = self.clone();
-        case.url = text(&self.url)?;
-        for value in case.headers.values_mut() {
-            *value = text(value)?;
-        }
-        if let Some(body) = &mut case.body {
-            *body = text(body)?;
-        }
-        if let Some(json) = &mut case.json {
-            *json = vars::render_json(json, vars)?;
-        }
-        for value in case.expect.headers.values_mut() {
-            *value = text(value)?;
-        }
-        if let Some(needle) = &mut case.expect.body_contains {
-            *needle = text(needle)?;
-        }
-        for value in case.expect.json.values_mut() {
-            *value = vars::render_json(value, vars)?;
-        }
+        case.each_template(&mut |field| {
+            match field {
+                Template::Text(text) => *text = vars::render(text, vars)?,
+                Template::Json(json) => *json = vars::render_json(json, vars)?,
+            }
+            Ok(())
+        })?;
         Ok(case)
+    }
+}
+
+/// A field that may hold `{{name}}` placeholders.
+enum Template<'a> {
+    Text(&'a mut String),
+    /// Every string inside it may hold placeholders.
+    Json(&'a mut Value),
+}
+
+impl Expect {
+    fn validate(&self) -> Result<()> {
+        for name in self.headers.keys() {
+            HeaderName::try_from(name).with_context(|| format!("bad header name {name:?}"))?;
+        }
+        for pointer in self.json.keys() {
+            if !pointer.starts_with('/') {
+                bail!("json key {pointer:?} must be a JSON Pointer like \"/user/id\"");
+            }
+        }
+        Ok(())
+    }
+
+    fn each_template(&mut self, f: &mut dyn FnMut(Template<'_>) -> Result<()>) -> Result<()> {
+        for value in self.headers.values_mut() {
+            f(Template::Text(value))?;
+        }
+        if let Some(needle) = &mut self.body_contains {
+            f(Template::Text(needle))?;
+        }
+        for value in self.json.values_mut() {
+            f(Template::Json(value))?;
+        }
+        Ok(())
     }
 }
 
@@ -227,6 +378,13 @@ mod tests {
     fn sample_file_is_valid() {
         let file = TestFile::parse(include_str!("../samples/example.toml")).unwrap();
         assert_eq!(file.tests.len(), 4);
+        file.check_variables(&Vars::new()).unwrap();
+    }
+
+    #[test]
+    fn webhook_sample_is_valid() {
+        let file = TestFile::parse(include_str!("../samples/webhook.toml")).unwrap();
+        assert_eq!(file.tests.len(), 1);
         file.check_variables(&Vars::new()).unwrap();
     }
 
@@ -373,6 +531,108 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("JSON Pointer"), "{err:#}");
+    }
+
+    const WEBHOOK: &str = r#"
+        [[test]]
+        name = "pay"
+        method = "POST"
+        url = "{{base}}/payments"
+        json = { amount = 2500, webhook_url = "{{catcher}}/hooks/{{kind}}" }
+
+        [test.webhook]
+        method = "post"
+        path = "/hooks/{{kind}}"
+        json = { "/amount" = 2500, "/type" = "{{kind}}.succeeded" }
+    "#;
+
+    fn vars_of(pairs: &[(&str, Value)]) -> Vars {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn webhook_defaults_and_matching() {
+        let file = TestFile::parse(WEBHOOK).unwrap();
+        let w = file.tests[0].webhook.as_ref().unwrap();
+        assert_eq!(w.within, 10.0);
+        assert!(
+            w.matches(&Method::POST, "/hooks/{{kind}}"),
+            "method is not case-sensitive"
+        );
+        assert!(!w.matches(&Method::PUT, "/hooks/{{kind}}"));
+        assert!(!w.matches(&Method::POST, "/hooks/other"));
+        // Left out: any method, any path.
+        let any: Webhook = toml::from_str("").unwrap();
+        assert!(any.matches(&Method::DELETE, "/whatever"));
+    }
+
+    #[test]
+    fn a_file_with_webhooks_gets_a_catcher_variable() {
+        let file = TestFile::parse(WEBHOOK).unwrap();
+        assert_eq!(file.catcher_config().unwrap().port, 0);
+        let cli = vars_of(&[("base", "http://x".into()), ("kind", "payment".into())]);
+        file.check_variables(&cli).unwrap();
+        let used = file.tests[0].variables_used();
+        assert!(
+            used.contains("catcher") && used.contains("kind"),
+            "{used:?}"
+        );
+    }
+
+    #[test]
+    fn catcher_variable_needs_a_catcher() {
+        let file = TestFile::parse(
+            r#"[[test]]
+            name = "a"
+            url = "{{catcher}}/x""#,
+        )
+        .unwrap();
+        assert!(file.catcher_config().is_none());
+        assert!(file.check_variables(&Vars::new()).is_err());
+        // A [catcher] table on its own is enough.
+        let file = TestFile::parse(
+            "[catcher]\nport = 9999\n[[test]]\nname = \"a\"\nurl = \"{{catcher}}/x\"",
+        )
+        .unwrap();
+        assert_eq!(file.catcher_config().unwrap().port, 9999);
+        file.check_variables(&Vars::new()).unwrap();
+    }
+
+    #[test]
+    fn renders_webhook_fields() {
+        let file = TestFile::parse(WEBHOOK).unwrap();
+        let vars = vars_of(&[
+            ("base", "http://app".into()),
+            ("catcher", "http://127.0.0.1:5000".into()),
+            ("kind", "payment".into()),
+        ]);
+        let case = file.tests[0].render(&vars).unwrap();
+        assert_eq!(
+            case.json.as_ref().unwrap()["webhook_url"],
+            "http://127.0.0.1:5000/hooks/payment"
+        );
+        let w = case.webhook.unwrap();
+        assert_eq!(w.path.as_deref(), Some("/hooks/payment"));
+        assert_eq!(w.json["/type"], "payment.succeeded");
+    }
+
+    #[test]
+    fn rejects_bad_webhook_settings() {
+        for (bad, why) in [
+            ("within = 0", "between 0 and 600"),
+            ("path = \"hooks\"", "must start with /"),
+            ("json = { \"type\" = 1 }", "JSON Pointer"),
+            ("method = \"BAD METHOD\"", "bad method"),
+            ("staus = 1", "staus"),
+        ] {
+            let text =
+                format!("[[test]]\nname = \"a\"\nurl = \"http://x\"\n[test.webhook]\n{bad}\n");
+            let err = format!("{:#}", TestFile::parse(&text).unwrap_err());
+            assert!(err.contains(why), "{bad}: {err}");
+        }
     }
 
     #[test]

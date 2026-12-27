@@ -1,0 +1,39 @@
+# Waiting for webhooks in a test.
+#
+# Any test with a [test.webhook] table makes api-tester start a webhook
+# catcher for the file. Its address is {{catcher}}: tell your app to send its
+# webhooks there. After the test's request, api-tester waits for a webhook
+# that matches and checks it like a response.
+#
+# To stay runnable anywhere, this sample has no real app: each request goes
+# straight to the catcher, playing "the app sends a webhook". With a real app
+# the request would go to it, e.g. POST {{app}}/payments with a body naming
+# "{{catcher}}/hooks/payments" as the webhook URL.
+#
+#   api-tester test samples/webhook.toml
+
+# Optional: where the catcher listens. Leave it out for any free port on
+# 127.0.0.1. Use host = "0.0.0.0" for an app in a container or on another
+# machine, and override the URL it is given with
+#   --var catcher=http://host.docker.internal:7878
+[catcher]
+port = 0
+
+[[test]]
+name = "payment webhook arrives"
+method = "POST"
+url = "{{catcher}}/hooks/payments"
+json = { type = "payment.succeeded", data = { id = "pay_123", amount = 2500 } }
+
+[test.webhook]
+method = "POST"              # optional: any method if left out
+path = "/hooks/payments"     # optional: any path if left out
+within = 5                   # seconds to wait (default 10)
+headers = { content-type = "application/json" }
+json = { "/type" = "payment.succeeded", "/data/amount" = 2500 }
+
+# Only a webhook that arrives after a test's request starts counts for that
+# test, so a leftover from an earlier test can never make a later one pass.
+# Webhooks that don't match are ignored; if the right one never comes, the
+# failure lists them ("ignored, did not match: POST /hooks/other"), which
+# usually shows a wrong path or method at a glance.
