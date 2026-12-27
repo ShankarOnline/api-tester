@@ -2,7 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
-  import type { Scheme, Webhook } from "./lib/types";
+  import type { Folder, Scheme, Webhook } from "./lib/types";
   import WebhookList from "./lib/WebhookList.svelte";
   import WebhookDetail from "./lib/WebhookDetail.svelte";
   import ReplayPanel from "./lib/ReplayPanel.svelte";
@@ -14,8 +14,13 @@
   let busy = $state(false);
   let message = $state<{ text: string; bad: boolean } | null>(null);
 
-  /** Newest first. */
+  /** Caught webhooks, newest first. */
   let webhooks = $state<Webhook[]>([]);
+  /** The open folder of fixtures (remembered between runs), in file-name order. */
+  let folder = $state<string | null>(null);
+  let fixtures = $state<Webhook[]>([]);
+  /** Which list the left pane shows. */
+  let view = $state<"caught" | "fixtures">("caught");
   let selectedId = $state<number | null>(null);
   let filter = $state("");
 
@@ -27,14 +32,61 @@
   $effect(() => localStorage.setItem("replayTarget", replayTarget));
   $effect(() => localStorage.setItem("replayScheme", replayScheme));
 
+  const listed = $derived(view === "fixtures" ? fixtures : webhooks);
   const shown = $derived(
     filter.trim()
-      ? webhooks.filter((w) =>
-          `${w.method} ${w.path}`.toLowerCase().includes(filter.trim().toLowerCase()),
+      ? listed.filter((w) =>
+          `${w.method} ${w.path} ${w.file ?? ""}`.toLowerCase().includes(filter.trim().toLowerCase()),
         )
-      : webhooks,
+      : listed,
   );
-  const selected = $derived(webhooks.find((w) => w.id === selectedId) ?? null);
+  const selected = $derived(
+    webhooks.find((w) => w.id === selectedId) ?? fixtures.find((w) => w.id === selectedId) ?? null,
+  );
+  const folderName = $derived(folder?.split(/[\\/]/).filter(Boolean).pop() ?? "");
+
+  function show(which: "caught" | "fixtures") {
+    view = which;
+    const list = which === "fixtures" ? fixtures : webhooks;
+    if (!list.some((w) => w.id === selectedId)) selectedId = list[0]?.id ?? null;
+  }
+
+  /** Opens a folder of fixtures: `dir`, or one picked in a dialog. */
+  async function openFolder(dir?: string, quiet = false) {
+    dir ??= (await open({ directory: true, title: "Open a folder of fixtures", defaultPath: folder ?? undefined })) ?? undefined;
+    if (typeof dir !== "string") return;
+    try {
+      const loaded = await invoke<Folder>("open_fixtures", { dir });
+      folder = dir;
+      fixtures = loaded.webhooks;
+      localStorage.setItem("fixturesDir", dir);
+      if (quiet) return;
+      show("fixtures");
+      if (loaded.problems.length > 0) {
+        const n = loaded.problems.length;
+        message = { text: `${n} file${n === 1 ? "" : "s"} could not be read. ${loaded.problems.join(" · ")}`, bad: true };
+      } else if (fixtures.length === 0) {
+        message = { text: "No fixtures (.toml files) in that folder yet.", bad: false };
+      } else {
+        message = null;
+      }
+    } catch (e) {
+      if (quiet) localStorage.removeItem("fixturesDir");
+      else message = { text: String(e), bad: true };
+    }
+  }
+
+  async function closeFolder() {
+    await invoke("close_fixtures");
+    folder = null;
+    fixtures = [];
+    localStorage.removeItem("fixturesDir");
+    show("caught");
+  }
+
+  // Reopen last run's folder, without switching to it.
+  const lastFolder = localStorage.getItem("fixturesDir");
+  if (lastFolder) void openFolder(lastFolder, true);
 
   // Webhooks arrive as events from the Rust side while the catcher runs.
   $effect(() => {
@@ -64,15 +116,24 @@
 
   async function clear() {
     await invoke("clear");
+    if (webhooks.some((w) => w.id === selectedId)) selectedId = null;
     webhooks = [];
-    selectedId = null;
   }
 
   async function save(webhook: Webhook) {
-    const dir = await open({ directory: true, title: "Save the fixture in…" });
+    const dir = await open({ directory: true, title: "Save the fixture in…", defaultPath: folder ?? undefined });
     if (typeof dir !== "string") return;
     try {
       const path = await invoke<string>("save_fixture", { id: webhook.id, dir });
+      // Saved into the open folder: show it there too. Reloading gives new
+      // ids, so keep the selection by finding the same webhook again.
+      if (dir === folder) {
+        const keep = view;
+        const wasFixture = webhook.file !== null;
+        await openFolder(dir, true);
+        view = keep;
+        if (wasFixture) selectedId = fixtures.find((f) => f.file === webhook.file)?.id ?? null;
+      }
       message = { text: `Saved as ${path}`, bad: false };
     } catch (e) {
       message = { text: String(e), bad: true };
@@ -122,11 +183,30 @@
 
   <main>
     <section class="list" aria-label="Webhooks">
-      <div class="list-tools">
-        <input type="search" placeholder="Filter by method or path" bind:value={filter} aria-label="Filter" />
-        <button type="button" onclick={clear} disabled={webhooks.length === 0}>Clear</button>
+      <div class="tabs">
+        <div role="tablist" aria-label="Show">
+          <button type="button" role="tab" aria-selected={view === "caught"} onclick={() => show("caught")}>
+            Caught <span class="count">{webhooks.length}</span>
+          </button>
+          {#if folder}
+            <button type="button" role="tab" aria-selected={view === "fixtures"} onclick={() => show("fixtures")} title={folder}>
+              <span class="folder">{folderName}</span> <span class="count">{fixtures.length}</span>
+            </button>
+          {/if}
+        </div>
+        <button type="button" class="open" onclick={() => openFolder()} title="Open a folder of fixtures">Open…</button>
       </div>
-      <WebhookList webhooks={shown} {selectedId} onselect={(id) => (selectedId = id)} />
+      <div class="list-tools">
+        <input type="search" placeholder="Filter" bind:value={filter} aria-label="Filter" />
+        {#if view === "fixtures"}
+          <button type="button" onclick={() => openFolder(folder!)} title="Read the folder again">Reload</button>
+          <button type="button" onclick={closeFolder} title="Stop showing this folder (the files stay)">Close</button>
+        {:else}
+          <button type="button" onclick={clear} disabled={webhooks.length === 0}>Clear</button>
+        {/if}
+      </div>
+      <WebhookList webhooks={shown} {selectedId} onselect={(id) => (selectedId = id)}
+        empty={view === "fixtures" ? "No fixtures in this folder." : "No webhooks yet."} />
     </section>
 
     <section class="detail" aria-label="Selected webhook">
@@ -134,6 +214,11 @@
         <WebhookDetail webhook={selected} onsave={save} oncopy={copy}>
           <ReplayPanel webhook={selected} bind:target={replayTarget} bind:scheme={replayScheme} bind:secret={replaySecret} />
         </WebhookDetail>
+      {:else if view === "fixtures"}
+        <div class="empty">
+          <h2>Replay a fixture</h2>
+          <p>Pick a fixture on the left to see its headers and body and send it to your app again.</p>
+        </div>
       {:else if url}
         <div class="empty">
           <h2>Waiting for webhooks…</h2>
@@ -169,6 +254,20 @@
   .dismiss { min-height: 28px; border: none; background: none; font-size: 18px; }
   main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 340px) 1fr; }
   .list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+  .tabs {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px 0; border-bottom: 1px solid var(--line);
+  }
+  [role="tablist"] { display: flex; min-width: 0; }
+  [role="tab"] {
+    display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 34px; padding: 0 10px;
+    border: none; border-radius: 0; background: none; color: var(--muted);
+    box-shadow: inset 0 -2px transparent;
+  }
+  [role="tab"][aria-selected="true"] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px var(--accent); }
+  .folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 18ch; }
+  .count { font-size: 12px; color: var(--muted); font-weight: 400; }
+  .open { flex: none; min-height: 28px; margin-bottom: 6px; font-size: 13px; }
   .list-tools { display: flex; gap: 8px; padding: 10px; border-bottom: 1px solid var(--line); }
   .list-tools input { flex: 1; min-width: 0; }
   .detail { min-height: 0; overflow: auto; }

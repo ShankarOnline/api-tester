@@ -2,9 +2,10 @@
 //! commands below and listens for "webhook" events. The work itself is done
 //! by the same library the `api-tester` command uses.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -22,11 +23,50 @@ struct Inspector {
     /// The task forwarding the running catcher's webhooks. It owns the
     /// catcher, so aborting it drops the catcher, which stops its server.
     forwarder: Mutex<Option<JoinHandle<()>>>,
-    /// Everything caught, in order: a webhook's id is its index. Kept here,
-    /// not in the window, so a fixture is saved from the exact bytes.
-    caught: Mutex<Vec<Captured>>,
+    /// Everything caught or loaded. Kept here, not in the window, so saves
+    /// and replays use the exact bytes.
+    entries: Mutex<Entries>,
     /// For replays. One client reuses connections across them.
     client: reqwest::Client,
+}
+
+/// Webhooks by id. Ids are never reused, so the window's ids stay valid
+/// when entries are removed.
+#[derive(Default)]
+struct Entries {
+    next_id: usize,
+    all: BTreeMap<usize, Entry>,
+}
+
+enum Entry {
+    /// Received by the catcher.
+    Caught(Captured),
+    /// Read from a fixture file.
+    Loaded(Fixture),
+}
+
+impl Entries {
+    fn add(&mut self, entry: Entry) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.all.insert(id, entry);
+        id
+    }
+
+    /// The webhook as a fixture: what save and replay work from.
+    fn fixture(&self, id: usize) -> Result<Fixture, String> {
+        match self.all.get(&id) {
+            Some(Entry::Caught(captured)) => Ok(Fixture::from_captured(captured)),
+            Some(Entry::Loaded(fixture)) => Ok(fixture.clone()),
+            None => Err("that webhook is no longer here".to_string()),
+        }
+    }
+
+    /// Forgets every caught webhook, or every loaded fixture.
+    fn remove_all(&mut self, caught: bool) {
+        self.all
+            .retain(|_, entry| matches!(entry, Entry::Caught(_)) != caught);
+    }
 }
 
 /// Give up on a replay after this long.
@@ -69,8 +109,12 @@ struct Webhook {
     /// The body as text, or None when it is not UTF-8.
     body_text: Option<String>,
     size: usize,
+    /// Who sent it (an IP address), or the fixture's file name.
     from: String,
-    received_ms: u64,
+    /// When it was caught; None for a fixture.
+    received_ms: Option<u64>,
+    /// The fixture file it was read from; None when caught.
+    file: Option<String>,
 }
 
 impl Webhook {
@@ -91,12 +135,61 @@ impl Webhook {
             body_text: std::str::from_utf8(&c.body).ok().map(str::to_string),
             size: c.body.len(),
             from: c.from.ip().to_string(),
-            received_ms: c
-                .received_at
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64),
+            received_ms: Some(
+                c.received_at
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64),
+            ),
+            file: None,
         }
     }
+
+    /// A webhook from a fixture file. Fails when its body can't be decoded.
+    fn from_fixture(id: usize, file: &Path, f: &Fixture) -> Result<Self, String> {
+        let body = f.body_bytes().map_err(|e| format!("{e:#}"))?;
+        let (path, query) = match f.path.split_once('?') {
+            Some((path, query)) => (path, Some(query.to_string())),
+            None => (f.path.as_str(), None),
+        };
+        Ok(Webhook {
+            id,
+            method: f.method.clone(),
+            path: path.to_string(),
+            query,
+            headers: f
+                .headers
+                .iter()
+                .map(|(n, v)| (n.clone(), v.clone()))
+                .collect(),
+            body_text: String::from_utf8(body.clone()).ok(),
+            size: body.len(),
+            from: file_name(file),
+            received_ms: None,
+            file: Some(file.display().to_string()),
+        })
+    }
+}
+
+/// A many-line error, like TOML's (which draws the bad line), as one line:
+/// its first line and its last, which says what is wrong.
+fn one_line(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    match lines.as_slice() {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [first, .., last] => format!("{first}: {last}"),
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 /// Starts the catcher (stopping one already running) and returns its URL.
@@ -124,9 +217,9 @@ async fn start_catcher(
             let webhook = {
                 // The lock is held only for this block: never across an await.
                 let inspector = app.state::<Inspector>();
-                let mut caught = inspector.caught.lock().unwrap();
-                let webhook = Webhook::new(caught.len(), &captured);
-                caught.push(captured);
+                let mut entries = inspector.entries.lock().unwrap();
+                let webhook = Webhook::new(entries.next_id, &captured);
+                entries.add(Entry::Caught(captured));
                 webhook
             };
             let _ = app.emit("webhook", webhook);
@@ -147,20 +240,75 @@ fn stop(inspector: &Inspector) {
     }
 }
 
-/// Forgets every webhook caught so far.
+/// Forgets every webhook caught so far (loaded fixtures stay).
 #[tauri::command]
 fn clear(state: State<'_, Inspector>) {
-    state.caught.lock().unwrap().clear();
+    state.entries.lock().unwrap().remove_all(true);
+}
+
+/// A folder of fixtures, as the window sees it.
+#[derive(Debug, Serialize)]
+struct Folder {
+    webhooks: Vec<Webhook>,
+    /// Files that could not be read, as "name: reason".
+    problems: Vec<String>,
+}
+
+/// Loads every fixture in `dir`, in place of any loaded before.
+#[tauri::command]
+fn open_fixtures(state: State<'_, Inspector>, dir: String) -> Result<Folder, String> {
+    let (loaded, problems) = read_folder(Path::new(&dir))?;
+    let mut entries = state.entries.lock().unwrap();
+    entries.remove_all(false);
+    let mut webhooks = Vec::new();
+    for (fixture, webhook) in loaded {
+        let id = entries.add(Entry::Loaded(fixture));
+        webhooks.push(Webhook { id, ..webhook });
+    }
+    Ok(Folder { webhooks, problems })
+}
+
+/// Forgets the loaded fixtures (the files stay).
+#[tauri::command]
+fn close_fixtures(state: State<'_, Inspector>) {
+    state.entries.lock().unwrap().remove_all(false);
+}
+
+type Loaded = (Fixture, Webhook);
+
+/// Reads the `.toml` files in `dir`, sorted by name: the numbers `save_in`
+/// gives them keep them in the order they were caught. A file that fails is
+/// reported, not fatal; other kinds of file are skipped. Webhook ids are 0
+/// here; the caller sets them.
+fn read_folder(dir: &Path) -> Result<(Vec<Loaded>, Vec<String>), String> {
+    let listing =
+        std::fs::read_dir(dir).map_err(|e| format!("Can't open {}: {e}", dir.display()))?;
+    let mut files: Vec<PathBuf> = listing
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.is_file() && path.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    let mut loaded = Vec::new();
+    let mut problems = Vec::new();
+    for file in files {
+        let result = Fixture::load(&file)
+            .map_err(|e| one_line(&e.root_cause().to_string()))
+            .and_then(|fixture| {
+                let webhook = Webhook::from_fixture(0, &file, &fixture)?;
+                Ok((fixture, webhook))
+            });
+        match result {
+            Ok(pair) => loaded.push(pair),
+            Err(e) => problems.push(format!("{}: {e}", file_name(&file))),
+        }
+    }
+    Ok((loaded, problems))
 }
 
 /// Saves a webhook as a fixture file in `dir`; returns the file's path.
 #[tauri::command]
 fn save_fixture(state: State<'_, Inspector>, id: usize, dir: String) -> Result<String, String> {
-    let fixture = {
-        let caught = state.caught.lock().unwrap();
-        let captured = caught.get(id).ok_or("that webhook is no longer here")?;
-        Fixture::from_captured(captured)
-    };
+    let fixture = state.entries.lock().unwrap().fixture(id)?;
     let path = fixture
         .save_in(Path::new(&dir))
         .map_err(|e| format!("{e:#}"))?;
@@ -175,11 +323,7 @@ async fn replay(
     url: String,
     sign: Option<Sign>,
 ) -> Result<ReplayResult, String> {
-    let fixture = {
-        let caught = state.caught.lock().unwrap();
-        let captured = caught.get(id).ok_or("that webhook is no longer here")?;
-        Fixture::from_captured(captured)
-    };
+    let fixture = state.entries.lock().unwrap().fixture(id)?;
     send_replay(&state.client, &fixture, &url, sign.as_ref()).await
 }
 
@@ -260,6 +404,8 @@ pub fn run() {
             stop_catcher,
             clear,
             save_fixture,
+            open_fixtures,
+            close_fixtures,
             replay
         ])
         .run(tauri::generate_context!())
@@ -297,7 +443,7 @@ mod tests {
         );
         assert_eq!(w.body_text.as_deref(), Some(r#"{"ok":true}"#));
         assert_eq!((w.size, w.from.as_str()), (11, "10.0.0.5"));
-        assert_eq!(w.received_ms, 1_767_225_600_123);
+        assert_eq!((w.received_ms, w.file), (Some(1_767_225_600_123), None));
 
         // Not text: no body_text, but the size is still there.
         let binary = Captured {
@@ -306,6 +452,81 @@ mod tests {
         };
         let w = Webhook::new(5, &binary);
         assert_eq!((w.body_text, w.size), (None, 2));
+    }
+
+    #[test]
+    fn reads_a_folder_of_fixtures_in_name_order() {
+        let dir = std::env::temp_dir().join(format!("hermetic-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let caught = |method: &str, uri: &str, body: &'static [u8]| Captured {
+            method: method.parse().unwrap(),
+            uri: uri.parse().unwrap(),
+            headers: http::HeaderMap::new(),
+            body: bytes::Bytes::from_static(body),
+            from: "127.0.0.1:1".parse().unwrap(),
+            received: Instant::now(),
+            received_at: UNIX_EPOCH,
+        };
+        let first = Fixture::from_captured(&caught("POST", "/hooks/a?n=1", b"{}"));
+        let second = Fixture::from_captured(&caught("PUT", "/b", &[0xff, 0x00]));
+        first.save_in(&dir).unwrap();
+        second.save_in(&dir).unwrap();
+        std::fs::write(dir.join("broken.toml"), "method = ").unwrap();
+        std::fs::write(dir.join("notes.txt"), "not a fixture").unwrap();
+
+        let (loaded, problems) = read_folder(&dir).unwrap();
+        let shown: Vec<_> = loaded
+            .iter()
+            .map(|(_, w)| {
+                (
+                    w.method.as_str(),
+                    w.path.as_str(),
+                    w.query.as_deref(),
+                    w.size,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [("POST", "/hooks/a", Some("n=1"), 2), ("PUT", "/b", None, 2)]
+        );
+        assert_eq!(loaded[0].0, first);
+        assert_eq!(loaded[1].1.body_text, None, "binary body");
+        let w = &loaded[0].1;
+        assert_eq!(w.from, "001-post-hooks-a.toml");
+        assert_eq!(w.received_ms, None);
+        assert!(
+            w.file
+                .as_deref()
+                .unwrap()
+                .ends_with("001-post-hooks-a.toml")
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with("broken.toml: "), "{problems:?}");
+        assert!(
+            problems[0].contains("TOML parse error at line 1"),
+            "{problems:?}"
+        );
+        assert!(!problems[0].contains('\n'), "one line: {problems:?}");
+
+        let err = read_folder(&dir.join("missing")).unwrap_err();
+        assert!(err.starts_with("Can't open"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ids_survive_removing_entries() {
+        let mut entries = Entries::default();
+        let fixture = Fixture::parse("method = \"GET\"\npath = \"/\"").unwrap();
+        let loaded = || Entry::Loaded(fixture.clone());
+        let a = entries.add(loaded());
+        let b = entries.add(loaded());
+        entries.remove_all(false);
+        let c = entries.add(loaded());
+        assert_eq!((a, b, c), (0, 1, 2));
+        assert!(entries.fixture(a).is_err());
+        assert_eq!(entries.fixture(c).unwrap(), fixture);
     }
 
     #[tokio::test]
@@ -401,7 +622,8 @@ mod tests {
             body_text: None,
             size: 0,
             from: "::1".into(),
-            received_ms: 1,
+            received_ms: Some(1),
+            file: None,
         };
         let json = serde_json::to_value(&w).unwrap();
         // Must match the Webhook interface in app/src/lib/types.ts.
@@ -415,6 +637,7 @@ mod tests {
             "size",
             "from",
             "receivedMs",
+            "file",
         ] {
             assert!(json.get(key).is_some(), "missing {key}");
         }

@@ -30,7 +30,11 @@
       <button type="button" class="primary" onclick={() => onsave(webhook)}>Save as fixture…</button>
     </div>
   </div>
-  <p class="meta">From {webhook.from} at {new Date(webhook.receivedMs).toLocaleString()}</p>
+  {#if webhook.receivedMs === null}
+    <p class="meta">Fixture <code>{webhook.file}</code></p>
+  {:else}
+    <p class="meta">From {webhook.from} at {new Date(webhook.receivedMs).toLocaleString()}</p>
+  {/if}
   {@render children?.()}
 
   <h3>Headers <span class="count">{webhook.headers.length}</span></h3>

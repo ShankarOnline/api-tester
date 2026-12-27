@@ -1,4 +1,4 @@
-/** One webhook the catcher received, as the Rust side sends it. */
+/** A webhook the catcher received or a fixture file holds, as the Rust side sends it. */
 export interface Webhook {
   id: number;
   method: string;
@@ -8,9 +8,19 @@ export interface Webhook {
   /** The body as text, or null when it is not text (see `size`). */
   bodyText: string | null;
   size: number;
+  /** Who sent it (an IP address), or the fixture's file name. */
   from: string;
-  /** Milliseconds since 1970. */
-  receivedMs: number;
+  /** When it was caught, in milliseconds since 1970; null for a fixture. */
+  receivedMs: number | null;
+  /** The fixture file's path; null when caught. */
+  file: string | null;
+}
+
+/** A folder of fixtures, as `open_fixtures` returns it. */
+export interface Folder {
+  webhooks: Webhook[];
+  /** Files that could not be read, as "name: reason". */
+  problems: string[];
 }
 
 /** What came back from replaying a webhook. */

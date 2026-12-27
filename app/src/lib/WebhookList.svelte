@@ -1,10 +1,12 @@
 <script lang="ts">
   import type { Webhook } from "./types";
 
-  let { webhooks, selectedId, onselect }: {
+  let { webhooks, selectedId, onselect, empty }: {
     webhooks: Webhook[];
     selectedId: number | null;
     onselect: (id: number) => void;
+    /** Shown when the list is empty. */
+    empty: string;
   } = $props();
 
   const time = (ms: number) =>
@@ -24,11 +26,11 @@
         onclick={() => onselect(w.id)}>
         <span class="method">{w.method}</span>
         <span class="path">{w.path}</span>
-        <span class="meta">{time(w.receivedMs)} · {size(w.size)}</span>
+        <span class="meta">{w.receivedMs === null ? w.from : time(w.receivedMs)} · {size(w.size)}</span>
       </button>
     </li>
   {:else}
-    <li class="none">No webhooks yet.</li>
+    <li class="none">{empty}</li>
   {/each}
 </ul>
 
