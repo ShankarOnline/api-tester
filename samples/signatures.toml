@@ -1,0 +1,43 @@
+# Webhook signatures: Stripe, GitHub and Shopify sign each webhook with
+# HMAC-SHA256 and a shared secret, and a handler should check it.
+#
+#   sign = { scheme = "...", secret = "..." }         on a test: sign its request
+#   [test.webhook] signature = { scheme, secret }      check a webhook's signature
+#
+# Schemes: "stripe", "github", "shopify". Instead of `secret`, use
+# `secret_env = "VAR"` to read it from an environment variable, so a real
+# secret never has to be written in a file. (These are made-up test secrets.)
+#
+#   api-tester test samples/signatures.toml
+#
+# Like the other samples, the requests go to this file's own catcher so it
+# runs anywhere. With a real app, `sign` + `replay` sends it a recorded
+# webhook that passes its signature check, and `signature` under
+# [test.webhook] checks the webhooks it sends.
+
+[vars]
+stripe_secret = "whsec_test_only_not_a_real_secret"
+
+[[test]]
+name = "a recorded webhook, re-signed for Stripe"
+replay = "fixtures/001-post-hooks-payments.toml"
+url = "{{catcher}}/hooks/stripe"
+# A fresh `Stripe-Signature: t=<now>,v1=<hmac>` over the recorded body.
+sign = { scheme = "stripe", secret = "{{stripe_secret}}" }
+
+[test.webhook]
+path = "/hooks/stripe"
+signature = { scheme = "stripe", secret = "{{stripe_secret}}" }
+
+[[test]]
+name = "a GitHub-style signed push"
+method = "POST"
+url = "{{catcher}}/hooks/github"
+headers = { x-github-event = "push" }
+json = { ref = "refs/heads/main", commits = 2 }
+sign = { scheme = "github", secret = "gh_test_secret" }
+
+[test.webhook]
+path = "/hooks/github"
+signature = { scheme = "github", secret = "gh_test_secret" }
+json = { "/ref" = "refs/heads/main" }

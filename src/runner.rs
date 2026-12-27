@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use axum::http::StatusCode;
 use reqwest::Client;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::catcher::{self, Captured};
 use crate::check::{Response, check};
+use crate::signature;
 use crate::testfile::{CATCHER_VAR, TestCase, TestFile, Webhook};
 use crate::vars::Vars;
 
@@ -170,12 +171,29 @@ async fn wait_for_webhook(
     loop {
         match tokio::time::timeout_at(deadline, requests.recv()).await {
             Ok(Some(got)) if webhook.matches(&got.method, got.uri.path()) => {
+                // The signature covers the raw bytes, so check it before the
+                // body is turned into text for the other checks.
+                let signature_failure = webhook.signature.as_ref().and_then(|sig| {
+                    let header = got
+                        .headers
+                        .get(sig.scheme.header())
+                        .map(|v| v.to_str().unwrap_or(""));
+                    sig.secret()
+                        .map_err(|e| format!("{e:#}"))
+                        .and_then(|secret| {
+                            sig.scheme
+                                .verify(&secret, &got.body, header, signature::now())
+                        })
+                        .err()
+                });
                 let response = Response {
                     status: 0, // not checked: Webhook::expect() has no status
                     headers: got.headers,
                     body: String::from_utf8_lossy(&got.body).into_owned(),
                 };
-                return check(&webhook.expect(), &response)
+                let mut failures = check(&webhook.expect(), &response);
+                failures.extend(signature_failure.map(|e| format!("signature: {e}")));
+                return failures
                     .into_iter()
                     .map(|failure| format!("webhook {failure}"))
                     .collect();
@@ -220,25 +238,35 @@ fn save(save: &BTreeMap<String, String>, response: &Response) -> Result<Vars, St
 
 /// Sends one test's request and collects the response.
 async fn execute(client: &Client, case: &TestCase) -> Result<Response> {
-    let mut request = match &case.replayed {
-        // The recorded headers and exact body; the test says where to send it.
-        Some(fixture) => fixture.request(client, case.method()?, &case.url)?,
-        None => client.request(case.method()?, &case.url),
+    // Work out the exact bytes to send first: a signature has to cover them.
+    let mut headers = match &case.replayed {
+        Some(fixture) => fixture.replay_headers()?,
+        None => HeaderMap::new(),
     };
-    // `headers()` replaces any header of the same name, where `header()`
-    // would add a second one: a test's headers win over recorded ones.
-    let mut headers = HeaderMap::new();
+    let body: Option<Vec<u8>> = match (&case.replayed, &case.body, &case.json) {
+        (Some(fixture), _, _) => Some(fixture.body_bytes()?),
+        (None, Some(text), _) => Some(text.clone().into_bytes()),
+        (None, None, Some(json)) => {
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            Some(serde_json::to_vec(json)?)
+        }
+        (None, None, None) => None,
+    };
+    // `insert` replaces a header of the same name (`append` would add a
+    // second one): the test's headers win over recorded ones, and a fresh
+    // signature over whatever was recorded.
     for (name, value) in &case.headers {
         headers.insert(HeaderName::try_from(name)?, HeaderValue::try_from(value)?);
     }
-    request = request.headers(headers);
-    if let Some(body) = &case.body {
-        request = request.body(body.clone());
-    }
-    if let Some(json) = &case.json {
-        request = request.json(json);
+    if let Some(sign) = &case.sign {
+        let bytes = body.as_deref().unwrap_or_default();
+        signature::sign_into(&mut headers, sign.scheme, &sign.secret()?, bytes)?;
     }
 
+    let mut request = client.request(case.method()?, &case.url).headers(headers);
+    if let Some(body) = body {
+        request = request.body(body);
+    }
     let response = request.send().await.context("request failed")?;
     let status = response.status().as_u16();
     let headers = response.headers().clone();
@@ -682,5 +710,93 @@ mod tests {
         // Had both been sent, the check would see the first ("old") and fail.
         assert_eq!(tally.passed, 1, "{output}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // --- Signatures -------------------------------------------------------
+
+    #[tokio::test]
+    async fn signatures_sample_passes_offline() {
+        let file = TestFile::load(std::path::Path::new("samples/signatures.toml")).unwrap();
+        file.check_variables(&Vars::new()).unwrap();
+        let mut out = Vec::new();
+        let tally = run_file(&Client::new(), &file, &Vars::new(), &mut out)
+            .await
+            .unwrap();
+        let output = String::from_utf8(out).unwrap();
+        assert_eq!(
+            tally,
+            Tally {
+                passed: 2,
+                failed: 0,
+                skipped: 0
+            },
+            "{output}"
+        );
+    }
+
+    /// Sends a signed (or unsigned) request to the catcher and checks its
+    /// signature; returns the output.
+    async fn sign_then_verify(sign: &str, verify: &str) -> String {
+        let text = format!(
+            r#"
+            [[test]]
+            name = "t"
+            method = "POST"
+            url = "{{{{catcher}}}}/hook"
+            body = "{{\"a\":1}}"
+            {sign}
+            [test.webhook]
+            signature = {verify}
+            "#
+        );
+        let (_, output) = run(&text, "http://unused").await;
+        output
+    }
+
+    #[tokio::test]
+    async fn wrong_secret_fails_with_a_clear_message() {
+        let output = sign_then_verify(
+            r#"sign = { scheme = "stripe", secret = "right" }"#,
+            r#"{ scheme = "stripe", secret = "wrong" }"#,
+        )
+        .await;
+        assert!(
+            output.contains(
+                "webhook signature: stripe-signature does not match the body signed with this secret"
+            ),
+            "{output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unsigned_webhook_fails() {
+        let output = sign_then_verify("", r#"{ scheme = "github", secret = "s" }"#).await;
+        assert!(
+            output.contains("webhook signature: no x-hub-signature-256 header"),
+            "{output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn shopify_round_trip_passes() {
+        let output = sign_then_verify(
+            r#"sign = { scheme = "shopify", secret = "s" }"#,
+            r#"{ scheme = "shopify", secret = "s" }"#,
+        )
+        .await;
+        assert!(output.contains("✓ t"), "{output}");
+    }
+
+    #[test]
+    fn unset_secret_env_fails_before_running() {
+        let file = TestFile::parse(
+            r#"[[test]]
+            name = "t"
+            url = "http://x"
+            sign = { scheme = "github", secret_env = "API_TESTER_SURELY_UNSET" }"#,
+        )
+        .unwrap();
+        let err = format!("{:#}", file.check_variables(&Vars::new()).unwrap_err());
+        assert!(err.contains("API_TESTER_SURELY_UNSET is not set"), "{err}");
     }
 }

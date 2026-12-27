@@ -15,6 +15,7 @@ use reqwest::{Client, Method, RequestBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::catcher::Captured;
+use crate::signature::{self, Scheme};
 
 /// Headers about one connection rather than the webhook. They are recorded
 /// (so the file shows what arrived) but not sent again: the HTTP client sets
@@ -140,12 +141,23 @@ impl Fixture {
     }
 
     /// A request that sends this webhook to `url` (its recorded path is not
-    /// used: the URL says exactly where it goes).
-    pub fn request(&self, client: &Client, method: Method, url: &str) -> Result<RequestBuilder> {
+    /// used: the URL says exactly where it goes). With `sign`, a fresh
+    /// signature replaces the recorded one.
+    pub fn request(
+        &self,
+        client: &Client,
+        url: &str,
+        sign: Option<(Scheme, &str)>,
+    ) -> Result<RequestBuilder> {
+        let mut headers = self.replay_headers()?;
+        let body = self.body_bytes()?;
+        if let Some((scheme, secret)) = sign {
+            signature::sign_into(&mut headers, scheme, secret, &body)?;
+        }
         Ok(client
-            .request(method, url)
-            .headers(self.replay_headers()?)
-            .body(self.body_bytes()?))
+            .request(self.method()?, url)
+            .headers(headers)
+            .body(body))
     }
 
     pub fn parse(text: &str) -> Result<Self> {
@@ -357,7 +369,7 @@ pub mod tests {
         let loaded = Fixture::load(&recorded.save_in(&dir).unwrap()).unwrap();
         let url = format!("{}/elsewhere", catcher.url());
         loaded
-            .request(&client, loaded.method().unwrap(), &url)
+            .request(&client, &url, None)
             .unwrap()
             .send()
             .await

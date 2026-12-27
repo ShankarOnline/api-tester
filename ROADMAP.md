@@ -18,7 +18,7 @@ replayable offline.**
       `payment.succeeded` within 10 s and assert on its body
 - [x] **Record and replay webhooks**: save captured webhooks as fixtures in the
       repo and replay them in tests offline (hermetic)
-- [ ] **Signature checks**: verify and re-sign HMAC signatures (Stripe, GitHub,
+- [x] **Signature checks**: verify and re-sign HMAC signatures (Stripe, GitHub,
       Shopify, …)
 
 ## Year 2 (2028): GUI, packaging, public release

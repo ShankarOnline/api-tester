@@ -2,6 +2,7 @@ mod catcher;
 mod check;
 mod fixture;
 mod runner;
+mod signature;
 mod testfile;
 mod vars;
 
@@ -45,6 +46,17 @@ struct ReplayArgs {
     /// Where to send them, like http://localhost:3000/webhooks/stripe.
     #[arg(long, value_name = "URL")]
     to: String,
+
+    /// Sign each one again with this scheme (replacing the recorded
+    /// signature), so a handler that checks signatures accepts it.
+    #[arg(long, value_enum, requires = "secret_env")]
+    sign: Option<signature::Scheme>,
+
+    /// Environment variable holding the signing secret. (Not the secret
+    /// itself: command lines can be seen by other users and end up in
+    /// shell history.)
+    #[arg(long, value_name = "VAR", requires = "sign")]
+    secret_env: Option<String>,
 
     /// Give up on each request after this many seconds.
     #[arg(long, default_value_t = 30)]
@@ -163,6 +175,11 @@ async fn replay(args: ReplayArgs) -> Result<ExitCode> {
         .iter()
         .map(|path| Ok((path, fixture::Fixture::load(path)?)))
         .collect::<Result<Vec<_>>>()?;
+    let secret = match &args.secret_env {
+        Some(name) => Some(signature::secret_from_env(name)?),
+        None => None,
+    };
+    let sign = args.sign.zip(secret.as_deref());
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(args.timeout))
         .build()?;
@@ -172,7 +189,7 @@ async fn replay(args: ReplayArgs) -> Result<ExitCode> {
     for (path, fixture) in fixtures {
         let method = fixture.method()?;
         let response = fixture
-            .request(&client, method.clone(), &args.to)?
+            .request(&client, &args.to, sign)?
             .send()
             .await
             .with_context(|| format!("sending {} to {} failed", path.display(), args.to))?;

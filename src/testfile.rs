@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::fixture::Fixture;
+use crate::signature::Signature;
 use crate::vars::{self, Vars};
 
 /// A whole test file: variables and a list of `[[test]]` tables.
@@ -69,6 +70,8 @@ pub struct Webhook {
     pub body_contains: Option<String>,
     #[serde(default)]
     pub json: BTreeMap<String, Value>,
+    /// Check that the webhook is signed with this scheme and secret.
+    pub signature: Option<Signature>,
 }
 
 fn default_within() -> f64 {
@@ -117,6 +120,9 @@ impl Webhook {
         {
             bail!("path {path:?} must start with /");
         }
+        if let Some(signature) = &self.signature {
+            signature.validate().context("in signature")?;
+        }
         self.expect().validate()
     }
 }
@@ -152,6 +158,8 @@ pub struct TestCase {
     pub save: BTreeMap<String, String>,
     /// A webhook to wait for after the request.
     pub webhook: Option<Webhook>,
+    /// Sign the request's body (sets the scheme's signature header).
+    pub sign: Option<Signature>,
 }
 
 /// What the response should look like. Anything left out is not checked.
@@ -233,6 +241,16 @@ impl TestFile {
                 }
             }
             known.extend(case.save.keys().map(String::as_str));
+            // A `secret_env` that is not set fails now, not mid-run.
+            let signatures = case
+                .sign
+                .iter()
+                .chain(case.webhook.iter().flat_map(|w| w.signature.iter()));
+            for signature in signatures {
+                signature
+                    .secret()
+                    .with_context(|| format!("test {:?}", case.name))?;
+            }
         }
         Ok(())
     }
@@ -290,6 +308,9 @@ impl TestCase {
         if let Some(webhook) = &self.webhook {
             webhook.validate().context("in [test.webhook]")?;
         }
+        if let Some(sign) = &self.sign {
+            sign.validate().context("in sign")?;
+        }
         Ok(())
     }
 
@@ -321,6 +342,12 @@ impl TestCase {
             for value in webhook.json.values_mut() {
                 f(Json(value))?;
             }
+            if let Some(secret) = webhook.signature.as_mut().and_then(|s| s.secret.as_mut()) {
+                f(Text(secret))?;
+            }
+        }
+        if let Some(secret) = self.sign.as_mut().and_then(|s| s.secret.as_mut()) {
+            f(Text(secret))?;
         }
         Ok(())
     }
