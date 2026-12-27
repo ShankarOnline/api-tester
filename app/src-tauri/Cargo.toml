@@ -1,0 +1,24 @@
+[package]
+name = "hermetic-app"
+version = "0.1.0"
+description = "Hermetic desktop app"
+edition = "2024"
+
+# Tauri builds the app as a library so the same code can run on mobile later.
+[lib]
+name = "hermetic_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+api-tester = { path = "../.." }
+http = "1.6.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+bytes = "1.12.2"

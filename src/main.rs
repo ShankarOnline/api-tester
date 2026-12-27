@@ -1,11 +1,3 @@
-mod catcher;
-mod check;
-mod fixture;
-mod runner;
-mod signature;
-mod testfile;
-mod vars;
-
 use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -16,6 +8,8 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
+
+use api_tester::{catcher, fixture, runner, signature, vars};
 
 /// A hermetic API testing tool.
 #[derive(Parser)]

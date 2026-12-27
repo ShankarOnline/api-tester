@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -21,7 +21,7 @@ use crate::fixture::Fixture;
 const MAX_BODY: usize = 10 * 1024 * 1024;
 
 /// One request the catcher received.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Captured {
     pub method: Method,
     /// Path and query, like `/hooks/stripe?attempt=1`.
@@ -30,6 +30,8 @@ pub struct Captured {
     pub body: Bytes,
     pub from: SocketAddr,
     pub received: Instant,
+    /// Wall-clock time it arrived, for showing to people.
+    pub received_at: SystemTime,
 }
 
 /// What every request handler gets: where captured requests go, and what to
@@ -116,6 +118,7 @@ async fn catch(
         body,
         from,
         received: Instant::now(),
+        received_at: SystemTime::now(),
     };
     // Fails only if nobody reads any more (we are shutting down).
     let _ = shared.tx.send(captured).await;
@@ -325,6 +328,7 @@ mod tests {
             body: Bytes::from_static(br#"{"ok":true}"#),
             from: "10.0.0.5:51234".parse().unwrap(),
             received: since,
+            received_at: SystemTime::now(),
         };
         assert_eq!(
             format_captured(3, &c, since),
