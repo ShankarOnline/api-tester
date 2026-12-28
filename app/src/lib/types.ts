@@ -37,3 +37,33 @@ export interface ReplayResult {
 
 /** Signature schemes the Rust side knows; "" means don't sign. */
 export type Scheme = "" | "stripe" | "github" | "shopify";
+
+/** A test file before it runs, as `load_test_file` returns it. */
+export interface TestFileInfo {
+  path: string;
+  name: string;
+  /** Its tests' names, in order. */
+  tests: string[];
+}
+
+/** What happened to one test. */
+export type Outcome =
+  | { kind: "passed"; ms: number }
+  | { kind: "failed"; ms: number; failures: string[] }
+  /** Not run: needs a variable an earlier test failed to save. */
+  | { kind: "skipped"; needs: string };
+
+/** A "test-result" event: one test's result, sent as soon as it is known. */
+export interface TestResultEvent {
+  path: string;
+  index: number;
+  name: string;
+  outcome: Outcome;
+}
+
+/** A file's totals, as `run_test_file` returns them. */
+export interface Tally {
+  passed: number;
+  failed: number;
+  skipped: number;
+}

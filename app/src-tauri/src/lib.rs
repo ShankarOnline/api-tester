@@ -11,7 +11,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use api_tester::catcher::{self, Captured};
 use api_tester::fixture::Fixture;
+use api_tester::runner::{self, Tally, TestResult};
 use api_tester::signature::Scheme;
+use api_tester::testfile::TestFile;
+use api_tester::vars::Vars;
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::JoinHandle;
@@ -71,6 +74,9 @@ impl Entries {
 
 /// Give up on a replay after this long.
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Give up on one test's request after this long (like the CLI's default).
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Show at most this much of a replay's response body.
 const SHOWN_BODY: usize = 256 * 1024;
@@ -394,6 +400,66 @@ fn with_causes(error: &dyn Error) -> String {
     text
 }
 
+/// A test file as the window lists it before running: its tests' names.
+#[derive(Debug, Serialize)]
+struct TestFileInfo {
+    path: String,
+    name: String,
+    tests: Vec<String>,
+}
+
+/// Reads a test file, without running it.
+#[tauri::command]
+fn load_test_file(path: String) -> Result<TestFileInfo, String> {
+    let file = load_tests(&path)?;
+    Ok(TestFileInfo {
+        name: file_name(Path::new(&path)),
+        tests: file.tests.iter().map(|test| test.name.clone()).collect(),
+        path,
+    })
+}
+
+/// Loads a test file and checks its variables are all set, as
+/// `api-tester test` does before sending anything.
+fn load_tests(path: &str) -> Result<TestFile, String> {
+    let file = TestFile::load(Path::new(path)).map_err(|e| one_line(&format!("{e:#}")))?;
+    file.check_variables(&Vars::new())
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(file)
+}
+
+/// One test's result, with the file it belongs to.
+#[derive(Clone, Serialize)]
+struct FileResult<'a> {
+    path: &'a str,
+    #[serde(flatten)]
+    result: &'a TestResult,
+}
+
+/// Runs a test file, sending each result to the window as a "test-result"
+/// event as soon as it is known. Returns the totals.
+#[tauri::command]
+async fn run_test_file(app: AppHandle, path: String) -> Result<Tally, String> {
+    let file = load_tests(&path)?;
+    let client = reqwest::Client::builder()
+        .timeout(TEST_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    runner::run_file_with(&client, &file, &Vars::new(), |result| {
+        // If the window has gone there is no one to tell: carry on.
+        let _ = app.emit(
+            "test-result",
+            FileResult {
+                path: &path,
+                result,
+            },
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|e| one_line(&format!("{e:#}")))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -406,7 +472,9 @@ pub fn run() {
             save_fixture,
             open_fixtures,
             close_fixtures,
-            replay
+            replay,
+            load_test_file,
+            run_test_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hermetic");
@@ -513,6 +581,62 @@ mod tests {
         let err = read_folder(&dir.join("missing")).unwrap_err();
         assert!(err.starts_with("Can't open"), "{err}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lists_a_test_files_tests_and_rejects_bad_ones() {
+        let dir = std::env::temp_dir().join(format!("hermetic-tests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("api.toml");
+        std::fs::write(
+            &good,
+            "[vars]\nbase = \"http://x\"\n[[test]]\nname = \"one\"\nurl = \"{{base}}/1\"\n[[test]]\nname = \"two\"\nurl = \"{{base}}/2\"\n",
+        )
+        .unwrap();
+        let info = load_test_file(good.display().to_string()).unwrap();
+        assert_eq!(
+            (info.name.as_str(), info.tests),
+            ("api.toml", vec!["one".to_string(), "two".to_string()])
+        );
+
+        let unset = dir.join("unset.toml");
+        std::fs::write(&unset, "[[test]]\nname = \"x\"\nurl = \"{{nowhere}}/\"\n").unwrap();
+        let err = load_test_file(unset.display().to_string()).unwrap_err();
+        assert!(err.contains("nowhere"), "{err}");
+
+        let broken = dir.join("broken.toml");
+        std::fs::write(&broken, "[[test]]\nname = ").unwrap();
+        let err = load_test_file(broken.display().to_string()).unwrap_err();
+        assert!(!err.contains('\n'), "one line: {err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn test_results_reach_the_window_with_their_file() {
+        let result = TestResult {
+            index: 2,
+            name: "pays".into(),
+            outcome: runner::Outcome::Failed {
+                ms: 5,
+                failures: vec!["status: expected 200, got 500".into()],
+            },
+        };
+        let json = serde_json::to_value(FileResult {
+            path: "a.toml",
+            result: &result,
+        })
+        .unwrap();
+        // Must match TestResultEvent in app/src/lib/types.ts.
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "path": "a.toml",
+                "index": 2,
+                "name": "pays",
+                "outcome": { "kind": "failed", "ms": 5, "failures": ["status: expected 200, got 500"] }
+            })
+        );
     }
 
     #[test]

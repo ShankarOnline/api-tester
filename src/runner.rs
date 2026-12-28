@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use axum::http::StatusCode;
 use reqwest::Client;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -20,11 +21,37 @@ use crate::testfile::{CATCHER_VAR, TestCase, TestFile, Webhook};
 use crate::vars::Vars;
 
 /// How many tests passed, failed or were skipped.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Tally {
     pub passed: usize,
     pub failed: usize,
     pub skipped: usize,
+}
+
+/// What happened to one test, as soon as it is known.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TestResult {
+    /// Its place in the file, from 0.
+    pub index: usize,
+    pub name: String,
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Outcome {
+    Passed {
+        ms: u64,
+    },
+    /// Each failure is one line, like "status: expected 200, got 404".
+    Failed {
+        ms: u64,
+        failures: Vec<String>,
+    },
+    /// Not run: it needs a variable that an earlier test failed to save.
+    Skipped {
+        needs: String,
+    },
 }
 
 /// Runs every test in every file, in order. Returns true if all passed.
@@ -64,12 +91,43 @@ pub async fn run_files(paths: &[PathBuf], cli_vars: &Vars, timeout: Duration) ->
     Ok(total.failed == 0)
 }
 
-/// Runs one file's tests in order, handing saved variables forward.
+/// Runs one file's tests, printing each result the way `api-tester test` does.
 async fn run_file(
     client: &Client,
     file: &TestFile,
     cli_vars: &Vars,
     out: &mut impl Write,
+) -> Result<Tally> {
+    run_file_with(client, file, cli_vars, |result| print_result(out, result)).await
+}
+
+fn print_result(out: &mut impl Write, result: &TestResult) -> Result<()> {
+    let name = &result.name;
+    match &result.outcome {
+        Outcome::Passed { ms } => writeln!(out, "  ✓ {name} ({ms} ms)")?,
+        Outcome::Failed { ms, failures } => {
+            writeln!(out, "  ✗ {name} ({ms} ms)")?;
+            for failure in failures {
+                writeln!(out, "      {failure}")?;
+            }
+        }
+        Outcome::Skipped { needs } => writeln!(
+            out,
+            "  - {name} (skipped: needs {{{{{needs}}}}} from a test that did not pass)"
+        )?,
+    }
+    Ok(())
+}
+
+/// Runs one file's tests in order, handing saved variables forward, and
+/// hands each result to `on_result` as soon as it is known: the CLI prints
+/// it, the desktop app sends it to the window. The caller checks the file's
+/// variables first (`TestFile::check_variables`).
+pub async fn run_file_with(
+    client: &Client,
+    file: &TestFile,
+    cli_vars: &Vars,
+    mut on_result: impl FnMut(&TestResult) -> Result<()>,
 ) -> Result<Tally> {
     // Each file starts from its own [vars], then {{catcher}}; --var wins over
     // both, so the same file can be pointed at another server (or tell an app
@@ -92,15 +150,17 @@ async fn run_file(
     let mut unavailable: HashSet<String> = HashSet::new();
     let mut tally = Tally::default();
 
-    for case in &file.tests {
+    for (index, case) in file.tests.iter().enumerate() {
         let needs = case.variables_used();
         if let Some(name) = needs.iter().find(|name| unavailable.contains(*name)) {
             tally.skipped += 1;
-            writeln!(
-                out,
-                "  - {} (skipped: needs {{{{{name}}}}} from a test that did not pass)",
-                case.name
-            )?;
+            on_result(&TestResult {
+                index,
+                name: case.name.clone(),
+                outcome: Outcome::Skipped {
+                    needs: name.to_string(),
+                },
+            })?;
             unavailable.extend(case.save.keys().cloned());
             continue;
         }
@@ -113,19 +173,21 @@ async fn run_file(
             }
             Err(failures) => failures,
         };
-        let ms = started.elapsed().as_millis();
+        let ms = started.elapsed().as_millis() as u64;
 
-        if failures.is_empty() {
+        let outcome = if failures.is_empty() {
             tally.passed += 1;
-            writeln!(out, "  ✓ {} ({ms} ms)", case.name)?;
+            Outcome::Passed { ms }
         } else {
             tally.failed += 1;
             unavailable.extend(case.save.keys().cloned());
-            writeln!(out, "  ✗ {} ({ms} ms)", case.name)?;
-            for failure in failures {
-                writeln!(out, "      {failure}")?;
-            }
-        }
+            Outcome::Failed { ms, failures }
+        };
+        on_result(&TestResult {
+            index,
+            name: case.name.clone(),
+            outcome,
+        })?;
     }
     Ok(tally)
 }
@@ -333,6 +395,69 @@ mod tests {
             .await
             .unwrap();
         (tally, String::from_utf8(out).unwrap())
+    }
+
+    #[tokio::test]
+    async fn results_arrive_one_by_one_as_data() {
+        let url = serve(|_| r#"{"id":7}"#.to_string()).await;
+        let file = TestFile::parse(
+            r#"
+            [[test]]
+            name = "ok"
+            url = "{{base}}/a"
+            save = { id = "/id" }
+            [test.expect]
+            status = 200
+
+            [[test]]
+            name = "wrong status"
+            url = "{{base}}/b"
+            save = { other = "/id" }
+            [test.expect]
+            status = 201
+
+            [[test]]
+            name = "needs other"
+            url = "{{base}}/{{other}}"
+            "#,
+        )
+        .unwrap();
+        let cli_vars = Vars::from([("base".to_string(), Value::from(url))]);
+        file.check_variables(&cli_vars).unwrap();
+        let mut results = Vec::new();
+        let tally = run_file_with(&Client::new(), &file, &cli_vars, |r| {
+            results.push(r.clone());
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let shape: Vec<_> = results
+            .iter()
+            .map(|r| (r.index, r.name.as_str(), &r.outcome))
+            .collect();
+        assert!(matches!(shape[0], (0, "ok", Outcome::Passed { .. })));
+        let Outcome::Failed { failures, .. } = &results[1].outcome else {
+            panic!("{:?}", results[1])
+        };
+        assert_eq!((results[1].index, failures.len()), (1, 1), "{failures:?}");
+        assert!(failures[0].contains("201"), "{failures:?}");
+        assert_eq!(
+            results[2].outcome,
+            Outcome::Skipped {
+                needs: "other".into()
+            }
+        );
+        let json = serde_json::to_value(&results[2]).unwrap();
+        assert_eq!(json["outcome"]["kind"], "skipped");
+        assert_eq!(
+            tally,
+            Tally {
+                passed: 1,
+                failed: 1,
+                skipped: 1
+            }
+        );
     }
 
     #[tokio::test]

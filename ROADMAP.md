@@ -25,7 +25,8 @@ replayable offline.**
 
 - [ ] Tauri v2 desktop UI (frontend built with Bun): started with the webhook
       inspector (catch, live list, headers and body, save as fixture, replay
-      with re-signing, open a folder of fixtures)
+      with re-signing, open a folder of fixtures) and a Tests screen that runs
+      test files with live per-test results
 - [ ] Nix packaging for the GUI (crane + bun2nix)
 - [ ] aarch64 cross-build for Raspberry Pi
 - [ ] **Self-hosted webhook relay** (replaces smee.io): runs on your own Pi,

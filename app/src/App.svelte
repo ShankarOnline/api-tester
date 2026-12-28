@@ -6,6 +6,11 @@
   import WebhookList from "./lib/WebhookList.svelte";
   import WebhookDetail from "./lib/WebhookDetail.svelte";
   import ReplayPanel from "./lib/ReplayPanel.svelte";
+  import TestsView from "./lib/TestsView.svelte";
+
+  /** Which screen shows: remembered between runs. */
+  let mode = $state<"webhooks" | "tests">(localStorage.getItem("mode") === "tests" ? "tests" : "webhooks");
+  $effect(() => localStorage.setItem("mode", mode));
 
   let host = $state("127.0.0.1");
   let port = $state(7878);
@@ -158,9 +163,13 @@
         </g>
       </svg>
       <span>Hermetic</span>
+      <div class="modes" role="tablist" aria-label="Screen">
+        <button type="button" role="tab" aria-selected={mode === "webhooks"} onclick={() => (mode = "webhooks")}>Webhooks</button>
+        <button type="button" role="tab" aria-selected={mode === "tests"} onclick={() => (mode = "tests")}>Tests</button>
+      </div>
     </div>
 
-    <form class="catcher" onsubmit={(e) => { e.preventDefault(); url ? stop() : start(); }}>
+    <form class={["catcher", { gone: mode !== "webhooks" }]} onsubmit={(e) => { e.preventDefault(); url ? stop() : start(); }}>
       <label>Host <input bind:value={host} size="11" disabled={!!url} /></label>
       <label>Port <input type="number" bind:value={port} min="0" max="65535" style="width: 84px" disabled={!!url} /></label>
       {#if url}
@@ -174,14 +183,14 @@
     </form>
   </header>
 
-  {#if message}
+  {#if message && mode === "webhooks"}
     <p class={["message", { bad: message.bad }]} role="status">
       {message.text}
       <button type="button" class="dismiss" aria-label="Dismiss" onclick={() => (message = null)}>×</button>
     </p>
   {/if}
 
-  <main>
+  <main class={{ gone: mode !== "webhooks" }}>
     <section class="list" aria-label="Webhooks">
       <div class="tabs">
         <div role="tablist" aria-label="Show">
@@ -233,6 +242,8 @@
       {/if}
     </section>
   </main>
+  <!-- Hidden, not removed, so results stay while you look at webhooks. -->
+  <TestsView hidden={mode !== "tests"} />
 </div>
 
 <style>
@@ -242,6 +253,10 @@
     padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel);
   }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+  .modes { display: flex; margin-left: 14px; padding: 3px; gap: 2px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line); }
+  .modes button { min-height: 28px; padding: 0 12px; border: none; border-radius: 6px; background: none; color: var(--muted); font-weight: 500; }
+  .modes button[aria-selected="true"] { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
+  .gone { display: none !important; }
   .catcher { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .catcher label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
   .url { display: flex; align-items: center; gap: 8px; }
