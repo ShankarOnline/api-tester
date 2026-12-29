@@ -91,7 +91,7 @@ pub async fn run_files(paths: &[PathBuf], cli_vars: &Vars, timeout: Duration) ->
     Ok(total.failed == 0)
 }
 
-/// Runs one file's tests, printing each result the way `api-tester test` does.
+/// Runs one file's tests, printing each result the way `hermetic test` does.
 async fn run_file(
     client: &Client,
     file: &TestFile,
@@ -918,10 +918,10 @@ mod tests {
             r#"[[test]]
             name = "t"
             url = "http://x"
-            sign = { scheme = "github", secret_env = "API_TESTER_SURELY_UNSET" }"#,
+            sign = { scheme = "github", secret_env = "HERMETIC_SURELY_UNSET" }"#,
         )
         .unwrap();
         let err = format!("{:#}", file.check_variables(&Vars::new()).unwrap_err());
-        assert!(err.contains("API_TESTER_SURELY_UNSET is not set"), "{err}");
+        assert!(err.contains("HERMETIC_SURELY_UNSET is not set"), "{err}");
     }
 }

@@ -198,7 +198,7 @@
     {:else}
       <div class="empty">
         <h2>Run your test files</h2>
-        <p>Add the <code>.toml</code> test files you run with <code>api-tester test</code>. Each test's result shows up here as soon as it finishes, with what went wrong when one fails.</p>
+        <p>Add the <code>.toml</code> test files you run with <code>hermetic test</code>. Each test's result shows up here as soon as it finishes, with what went wrong when one fails.</p>
       </div>
     {/if}
   </section>

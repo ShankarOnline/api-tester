@@ -34,8 +34,8 @@ const NOT_REPLAYED: &[&str] = &[
 ];
 
 const HEADER_COMMENT: &str = "\
-# A webhook recorded by `api-tester catch --record`.
-# Send it again with `api-tester replay FILE --to URL`, or `replay = \"FILE\"`
+# A webhook recorded by `hermetic catch --record`.
+# Send it again with `hermetic replay FILE --to URL`, or `replay = \"FILE\"`
 # in a test. `body` is exactly what arrived: signatures are computed over it.
 
 ";
@@ -242,7 +242,7 @@ pub mod tests {
     pub fn temp_dir() -> PathBuf {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "api-tester-{}-{}",
+            "hermetic-{}-{}",
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         ));

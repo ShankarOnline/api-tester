@@ -1,8 +1,8 @@
-A preview of **Hermetic**: hermetic API and webhook testing, as a desktop app and a CLI (`api-tester`). Formats may still change; feedback is welcome.
+A preview of **Hermetic**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Formats may still change; feedback is welcome.
 
 **Desktop app:** catch webhooks on your machine and inspect them, save them as fixtures, replay them (as recorded or re-signed for Stripe, GitHub or Shopify), open folders of fixtures, and run test files with live results.
 
-**CLI:** `send`, `test`, `catch` (`--record`) and `replay` (`--sign`). See the [README](https://github.com/ShankarOnline/api-tester#readme) and `samples/`.
+**CLI:** `send`, `test`, `catch` (`--record`) and `replay` (`--sign`). See the [README](https://github.com/ShankarOnline/hermetic#readme) and `samples/`.
 
 ### Which file?
 
@@ -15,5 +15,5 @@ A preview of **Hermetic**: hermetic API and webhook testing, as a desktop app an
 
 These builds are **not code-signed** yet:
 - **Windows:** at "Windows protected your PC", choose *More info* → *Run anyway*.
-- **macOS:** right-click the app → *Open* the first time (or System Settings → Privacy & Security → *Open Anyway*). For the CLI: `xattr -d com.apple.quarantine api-tester`.
+- **macOS:** right-click the app → *Open* the first time (or System Settings → Privacy & Security → *Open Anyway*). For the CLI: `xattr -d com.apple.quarantine hermetic`.
 - **Linux AppImage:** `chmod +x Hermetic_*.AppImage`, then run it.

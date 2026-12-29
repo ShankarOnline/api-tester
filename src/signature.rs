@@ -285,11 +285,11 @@ mod tests {
         );
         let from_env = parse(
             r#"scheme = "github"
-            secret_env = "API_TESTER_SURELY_UNSET""#,
+            secret_env = "HERMETIC_SURELY_UNSET""#,
         );
         from_env.validate().unwrap();
         let err = format!("{:#}", from_env.secret().unwrap_err());
-        assert!(err.contains("API_TESTER_SURELY_UNSET is not set"), "{err}");
+        assert!(err.contains("HERMETIC_SURELY_UNSET is not set"), "{err}");
         assert!(toml::from_str::<Signature>(r#"scheme = "paypal""#).is_err());
     }
 

@@ -8,7 +8,7 @@
 # `secret_env = "VAR"` to read it from an environment variable, so a real
 # secret never has to be written in a file. (These are made-up test secrets.)
 #
-#   api-tester test samples/signatures.toml
+#   hermetic test samples/signatures.toml
 #
 # Like the other samples, the requests go to this file's own catcher so it
 # runs anywhere. With a real app, `sign` + `replay` sends it a recorded

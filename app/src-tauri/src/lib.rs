@@ -1,6 +1,6 @@
 //! Hermetic's desktop app, the Rust side. The window (app/src) calls the
 //! commands below and listens for "webhook" events. The work itself is done
-//! by the same library the `api-tester` command uses.
+//! by the same library the `hermetic` command uses.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use api_tester::catcher::{self, Captured};
-use api_tester::fixture::Fixture;
-use api_tester::runner::{self, Tally, TestResult};
-use api_tester::signature::Scheme;
-use api_tester::testfile::TestFile;
-use api_tester::vars::Vars;
+use hermetic::catcher::{self, Captured};
+use hermetic::fixture::Fixture;
+use hermetic::runner::{self, Tally, TestResult};
+use hermetic::signature::Scheme;
+use hermetic::testfile::TestFile;
+use hermetic::vars::Vars;
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::JoinHandle;
@@ -334,7 +334,7 @@ async fn replay(
 }
 
 /// The replay itself, apart from Tauri so tests can run it. It goes through
-/// the same `Fixture::request` as `api-tester replay`: same bytes either way.
+/// the same `Fixture::request` as `hermetic replay`: same bytes either way.
 async fn send_replay(
     client: &reqwest::Client,
     fixture: &Fixture,
@@ -420,7 +420,7 @@ fn load_test_file(path: String) -> Result<TestFileInfo, String> {
 }
 
 /// Loads a test file and checks its variables are all set, as
-/// `api-tester test` does before sending anything.
+/// `hermetic test` does before sending anything.
 fn load_tests(path: &str) -> Result<TestFile, String> {
     let file = TestFile::load(Path::new(path)).map_err(|e| one_line(&format!("{e:#}")))?;
     file.check_variables(&Vars::new())

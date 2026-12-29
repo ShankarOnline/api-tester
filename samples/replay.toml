@@ -2,11 +2,11 @@
 # payloads, no payment provider (or internet) needed.
 #
 # 1. Record what a provider sends while you click through its test mode:
-#      api-tester catch --record samples/fixtures
+#      hermetic catch --record samples/fixtures
 # 2. Point a test at the file. `replay` sends its method, headers and exact
 #    body to the test's `url`; the usual [test.expect] checks the answer.
 #
-#   api-tester test samples/replay.toml
+#   hermetic test samples/replay.toml
 #
 # `replay` paths are relative to this file.
 
@@ -18,13 +18,13 @@ replay = "fixtures/001-post-hooks-payments.toml"
 # Here it goes to this file's own catcher, so the sample runs anywhere.
 url = "{{catcher}}/hooks/payments"
 # Added to the recorded headers (or replacing one of the same name).
-headers = { x-replayed-by = "api-tester" }
+headers = { x-replayed-by = "hermetic" }
 expect.status = 200
 
 # Only here because the request went to the catcher: shows that what
 # arrived is exactly what was recorded.
 [test.webhook]
 method = "POST"
-headers = { x-examplepay-signature = "t=1767225600,v1=made-up-signature", x-replayed-by = "api-tester" }
+headers = { x-examplepay-signature = "t=1767225600,v1=made-up-signature", x-replayed-by = "hermetic" }
 body_contains = '"amount":2500,"currency":"inr"'
 json = { "/type" = "payment.succeeded", "/data/id" = "pay_123" }

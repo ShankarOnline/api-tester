@@ -6,7 +6,7 @@
 make webhooks part of the test: Hermetic catches them on your own machine,
 checks them (signatures included), records them and replays them, all offline.
 
-It comes as a command-line tool (`api-tester`) and a desktop app for Windows,
+It comes as a command-line tool (`hermetic`) and a desktop app for Windows,
 macOS and Linux (including 64-bit Raspberry Pi OS).
 
 > **Preview.** Hermetic is young (version 0.1). The file formats may still
@@ -15,7 +15,7 @@ macOS and Linux (including 64-bit Raspberry Pi OS).
 ## Download
 
 Get the desktop app and the CLI from the
-[latest release](https://github.com/ShankarOnline/api-tester/releases) or from
+[latest release](https://github.com/ShankarOnline/hermetic/releases) or from
 [toggleminds.com/hermetic](https://toggleminds.com/hermetic/).
 
 | System | Desktop app | CLI |
@@ -48,10 +48,10 @@ The builds are not code-signed yet, so your system will warn the first time:
 ## The CLI
 
 ```sh
-api-tester send https://example.com                   # one request
-api-tester test samples/example.toml                  # run test files
-api-tester catch --port 7878 --record fixtures/       # catch (and save) webhooks
-api-tester replay fixtures/*.toml --to http://localhost:3000/webhooks \
+hermetic send https://example.com                   # one request
+hermetic test samples/example.toml                  # run test files
+hermetic catch --port 7878 --record fixtures/       # catch (and save) webhooks
+hermetic replay fixtures/*.toml --to http://localhost:3000/webhooks \
   --sign stripe --secret-env STRIPE_WEBHOOK_SECRET    # send them again, re-signed
 ```
 
@@ -83,7 +83,7 @@ for working examples of each.
 With [Nix](https://nixos.org) (flakes):
 
 ```sh
-nix build                      # the CLI, in ./result/bin/api-tester
+nix build                      # the CLI, in ./result/bin/hermetic
 nix flake check                # tests, clippy and formatting
 nix develop .#app              # a shell for the desktop app
 cd app && bun install && cargo tauri dev
@@ -94,7 +94,7 @@ the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your
 system:
 
 ```sh
-cargo build --release          # the CLI, in target/release/api-tester
+cargo build --release          # the CLI, in target/release/hermetic
 cd app && bun install && bun run tauri build
 ```
 

@@ -1,10 +1,10 @@
 [package]
-name = "api-tester"
-version = "0.1.0"
+name = "hermetic"
+version = "0.1.1"
 edition = "2024"
 description = "Hermetic: hermetic API and webhook testing (CLI)"
 license = "Apache-2.0"
-repository = "https://github.com/ShankarOnline/api-tester"
+repository = "https://github.com/ShankarOnline/hermetic"
 homepage = "https://toggleminds.com/hermetic/"
 
 [dependencies]

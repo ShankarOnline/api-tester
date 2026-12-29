@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
 use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
 
-use api_tester::{catcher, fixture, runner, signature, vars};
+use hermetic::{catcher, fixture, runner, signature, vars};
 
 /// A hermetic API testing tool.
 #[derive(Parser)]
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn parses_method_and_repeated_headers() {
         let cli = Cli::try_parse_from([
-            "api-tester",
+            "hermetic",
             "send",
             "https://example.com",
             "-X",

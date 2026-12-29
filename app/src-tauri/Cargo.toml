@@ -1,9 +1,9 @@
 [package]
 name = "hermetic-app"
-version = "0.1.0"
+version = "0.1.1"
 description = "Hermetic desktop app"
 license = "Apache-2.0"
-repository = "https://github.com/ShankarOnline/api-tester"
+repository = "https://github.com/ShankarOnline/hermetic"
 edition = "2024"
 
 # Tauri builds the app as a library so the same code can run on mobile later.
@@ -12,7 +12,7 @@ name = "hermetic_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-api-tester = { path = "../.." }
+hermetic = { path = "../.." }
 http = "1.6.0"
 reqwest = "0.13"
 serde = { version = "1.0.230", features = ["derive"] }

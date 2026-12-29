@@ -1,5 +1,5 @@
-# A webhook recorded by `api-tester catch --record`.
-# Send it again with `api-tester replay FILE --to URL`, or `replay = "FILE"`
+# A webhook recorded by `hermetic catch --record`.
+# Send it again with `hermetic replay FILE --to URL`, or `replay = "FILE"`
 # in a test. `body` is exactly what arrived: signatures are computed over it.
 #
 # (This sample was written by hand in the same format; the payment provider,

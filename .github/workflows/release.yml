@@ -137,11 +137,11 @@ jobs:
           cp LICENSE README.md "$dir/"
           cp -r samples "$dir/"
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp "target/${{ matrix.target }}/release/api-tester.exe" "$dir/"
+            cp "target/${{ matrix.target }}/release/hermetic.exe" "$dir/"
             7z a "$dir.zip" "$dir" > /dev/null
             file="$dir.zip"
           else
-            cp "target/${{ matrix.target }}/release/api-tester" "$dir/"
+            cp "target/${{ matrix.target }}/release/hermetic" "$dir/"
             tar czf "$dir.tar.gz" "$dir"
             file="$dir.tar.gz"
           fi

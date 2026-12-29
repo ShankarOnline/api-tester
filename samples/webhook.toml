@@ -1,8 +1,8 @@
 # Waiting for webhooks in a test.
 #
-# Any test with a [test.webhook] table makes api-tester start a webhook
+# Any test with a [test.webhook] table makes Hermetic start a webhook
 # catcher for the file. Its address is {{catcher}}: tell your app to send its
-# webhooks there. After the test's request, api-tester waits for a webhook
+# webhooks there. After the test's request, Hermetic waits for a webhook
 # that matches and checks it like a response.
 #
 # To stay runnable anywhere, this sample has no real app: each request goes
@@ -10,7 +10,7 @@
 # the request would go to it, e.g. POST {{app}}/payments with a body naming
 # "{{catcher}}/hooks/payments" as the webhook URL.
 #
-#   api-tester test samples/webhook.toml
+#   hermetic test samples/webhook.toml
 
 # Optional: where the catcher listens. Leave it out for any free port on
 # 127.0.0.1. Use host = "0.0.0.0" for an app in a container or on another

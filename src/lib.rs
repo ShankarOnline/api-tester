@@ -1,5 +1,5 @@
 //! Hermetic's engine: test files, the runner, the webhook catcher, fixtures
-//! and signatures. The `api-tester` command and the desktop app both use it.
+//! and signatures. The `hermetic` command and the desktop app both use it.
 
 pub mod catcher;
 pub mod check;

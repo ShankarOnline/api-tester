@@ -1,5 +1,5 @@
 {
-  description = "api-tester: a hermetic API testing tool";
+  description = "Hermetic: hermetic API and webhook testing";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixpkgs-unstable";
@@ -34,12 +34,12 @@
           };
           # Dependencies are built once and cached as their own derivation.
           cargoArtifacts = craneLib.buildDepsOnly common;
-          api-tester = craneLib.buildPackage (common // { inherit cargoArtifacts; });
+          hermetic = craneLib.buildPackage (common // { inherit cargoArtifacts; });
         in
         {
-          inherit craneLib api-tester;
+          inherit craneLib hermetic;
           checks = {
-            inherit api-tester;
+            inherit hermetic;
             clippy = craneLib.cargoClippy (common // {
               inherit cargoArtifacts;
               cargoClippyExtraArgs = "--all-targets -- --deny warnings";
@@ -51,7 +51,7 @@
     in
     {
       packages = forAllSystems (pkgs: {
-        default = (mkBuild pkgs).api-tester;
+        default = (mkBuild pkgs).hermetic;
       });
 
       checks = forAllSystems (pkgs: (mkBuild pkgs).checks);

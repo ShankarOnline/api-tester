@@ -1,4 +1,4 @@
-# Run with: api-tester test samples/example.toml
+# Run with: hermetic test samples/example.toml
 # These tests use the internet (example.com and postman-echo.com).
 # Point them at another echo server with: --var echo=http://localhost:8080
 
