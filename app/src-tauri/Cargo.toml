@@ -2,6 +2,8 @@
 name = "hermetic-app"
 version = "0.1.0"
 description = "Hermetic desktop app"
+license = "Apache-2.0"
+repository = "https://github.com/ShankarOnline/api-tester"
 edition = "2024"
 
 # Tauri builds the app as a library so the same code can run on mobile later.
