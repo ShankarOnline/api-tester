@@ -30,7 +30,9 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --draft --prerelease --title "Hermetic $TAG" --notes-file .github/release-notes.md
           fi
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          # Without an id, tauri-action builds but silently uploads nothing.
+          if [ -z "$id" ]; then echo "::error::no release id for $TAG"; exit 1; fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
   app:
