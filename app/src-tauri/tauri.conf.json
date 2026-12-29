@@ -34,9 +34,6 @@
     "longDescription": "Hermetic catches webhooks on your machine, shows their headers and body, saves them as fixtures, replays them (optionally re-signed for Stripe, GitHub or Shopify) and runs TOML API test files, all offline.",
     "homepage": "https://toggleminds.com/hermetic/",
     "license": "Apache-2.0",
-    "macOS": {
-      "signingIdentity": "-"
-    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

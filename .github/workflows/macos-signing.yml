@@ -1,0 +1,77 @@
+name: macOS signing check
+
+# Run by hand (Actions tab -> "macOS signing check" -> Run workflow) after
+# setting or changing the Apple secrets. It builds the macOS app and the CLI
+# signed and notarized, as a release would, checks that macOS would open
+# them, and keeps the .dmg as a workflow artifact. Nothing is published.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-latest
+    env:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Are the secrets set?
+        run: |
+          missing=0
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -n "${!name}" ]; then echo "$name: set"; else echo "::error::$name: not set"; missing=1; fi
+          done
+          exit "$missing"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            app/src-tauri
+            .
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install the frontend's packages
+        working-directory: app
+        run: bun install --frozen-lockfile
+
+      - name: macOS signing
+        run: .github/scripts/apple-env.sh
+
+      # No releaseId: tauri-action builds and uploads nothing.
+      - uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: app
+          tauriScript: bun run tauri
+          args: --target universal-apple-darwin
+
+      - name: Would macOS open the app?
+        run: |
+          app=app/src-tauri/target/universal-apple-darwin/release/bundle/macos/Hermetic.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --display --verbose=2 "$app" 2>&1 | grep -E "^(Authority|TeamIdentifier|Timestamp)"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+
+      - name: The CLI, signed and notarized
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          .github/scripts/sign-cli-macos.sh target/aarch64-apple-darwin/release/hermetic
+          codesign --display --verbose=2 target/aarch64-apple-darwin/release/hermetic 2>&1 | grep -E "^(Authority|TeamIdentifier|Timestamp)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-dmg
+          path: app/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
