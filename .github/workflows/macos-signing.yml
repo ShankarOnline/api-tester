@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   check:
-    runs-on: macos-latest
+    # Intel Mac machines: easier to get than Apple Silicon ones; the app is universal either way.
+    runs-on: macos-15-intel
     env:
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
       APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
