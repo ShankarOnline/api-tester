@@ -1,6 +1,6 @@
 [package]
 name = "hermetic-app"
-version = "0.1.1"
+version = "0.1.2"
 description = "Hermetic desktop app"
 license = "Apache-2.0"
 repository = "https://github.com/ShankarOnline/hermetic"

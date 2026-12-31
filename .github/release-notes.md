@@ -13,7 +13,8 @@ A preview of **Hermetic**: hermetic API and webhook testing, as a desktop app an
 | Linux x64 | `.AppImage`, `.deb` or `.rpm` (amd64 / x86_64) | `…-linux-x64.tar.gz` |
 | Linux ARM64, Raspberry Pi 4/5 (64-bit OS) | `.AppImage`, `.deb` or `.rpm` (aarch64 / arm64) | `…-linux-arm64.tar.gz` |
 
-These builds are **not code-signed** yet:
+The **macOS** app and CLI are signed and notarized by Apple: they open normally.
+
+The Windows and Linux builds are **not code-signed** yet:
 - **Windows:** at "Windows protected your PC", choose *More info* → *Run anyway*.
-- **macOS:** right-click the app → *Open* the first time (or System Settings → Privacy & Security → *Open Anyway*). For the CLI: `xattr -d com.apple.quarantine hermetic`.
 - **Linux AppImage:** `chmod +x Hermetic_*.AppImage`, then run it.

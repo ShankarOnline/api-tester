@@ -22,7 +22,7 @@ jobs:
       APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Are the secrets set?
         run: |
@@ -72,7 +72,7 @@ jobs:
           .github/scripts/sign-cli-macos.sh target/aarch64-apple-darwin/release/hermetic
           codesign --display --verbose=2 target/aarch64-apple-darwin/release/hermetic 2>&1 | grep -E "^(Authority|TeamIdentifier|Timestamp)"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: signed-dmg
           path: app/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg

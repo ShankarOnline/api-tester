@@ -25,12 +25,11 @@ Get the desktop app and the CLI from the
 | Linux x64 | `.AppImage`, `.deb`, `.rpm` | `…-linux-x64.tar.gz` |
 | Linux ARM64 / Raspberry Pi 4–5 | `.AppImage`, `.deb`, `.rpm` | `…-linux-arm64.tar.gz` |
 
-The builds are not code-signed yet, so your system will warn the first time:
+The macOS app and CLI are signed with a Developer ID and notarized by Apple, so
+they open normally. The Windows and Linux builds are not code-signed yet:
 
 - **Windows:** SmartScreen says "Windows protected your PC": choose *More info*,
   then *Run anyway*.
-- **macOS:** open the app once with right-click → *Open* (or allow it in
-  System Settings → Privacy & Security → *Open Anyway*).
 - **Linux AppImage:** `chmod +x Hermetic_*.AppImage` and run it.
 
 ## The desktop app

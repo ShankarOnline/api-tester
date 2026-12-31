@@ -21,7 +21,7 @@ jobs:
     outputs:
       id: ${{ steps.create.outputs.id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - id: create
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,7 +46,8 @@ jobs:
             platform: windows-latest
             args: ''
           - name: macOS universal
-            platform: macos-latest
+            # Intel Mac machines: easier to get than Apple Silicon ones; the app is universal either way.
+            platform: macos-15-intel
             args: '--target universal-apple-darwin'
           # 22.04 keeps glibc old enough for Ubuntu 22.04+, Debian 12, Raspberry Pi OS, Fedora, Mint.
           - name: Linux x64
@@ -58,7 +59,7 @@ jobs:
             args: ''
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Linux build libraries
         if: startsWith(matrix.platform, 'ubuntu')
@@ -119,14 +120,14 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
           - name: macos-arm64
-            os: macos-latest
+            os: macos-15-intel  # builds the Apple silicon binary too
             target: aarch64-apple-darwin
           - name: macos-x64
-            os: macos-latest
+            os: macos-15-intel
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
         with:
