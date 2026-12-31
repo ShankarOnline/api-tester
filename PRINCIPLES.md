@@ -14,8 +14,10 @@ true of the code today.
   Definition (free redistribution, source included, derived works allowed,
   no discrimination against people, groups or fields of use, and so on), and
   the FSF lists it as a free software licence compatible with GPLv3. Code
-  ported from Bruno (MIT) will keep its copyright notice, listed in
-  `THIRD_PARTY.md` **(planned, with the first ported code)**.
+  ported from Bruno (MIT) becomes part of Hermetic under Apache-2.0, and
+  keeps Bruno's copyright and MIT notice in each ported file and in
+  `THIRD_PARTY.md` **(planned, with the first ported code)**; see
+  [Licensing the Bruno port](ROADMAP.md#licensing-the-bruno-port).
 - **The four freedoms**, for every user: to **run** Hermetic for any
   purpose, to **study** how it works (all source, in the form we edit it),
   to **share** copies, and to **change** it and share the changes.

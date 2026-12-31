@@ -1,0 +1,201 @@
+# Test files
+
+A Hermetic test file is a TOML file: some variables, optional environments,
+and a list of requests with what to expect back. Run it with
+
+```sh
+hermetic test api/users.toml               # [vars] only
+hermetic test api/*.toml --env staging     # with an environment
+hermetic test api/users.toml --var token=abc
+```
+
+or open it in the desktop app (**Tests → Add files… → Edit**). The app's
+editor reads and writes the same file, keeping your comments and layout.
+
+Working examples are in [`samples/`](../samples/).
+
+## A whole file
+
+```toml
+# Users API
+
+[vars]
+base_url = "https://api.example.com"
+token = "dev-token"
+
+[env.local]
+base_url = "http://localhost:3000"
+
+[env.staging]
+base_url = "https://staging.example.com"
+
+[[test]]
+name = "Create user"
+method = "POST"
+url = "/users"
+headers = { Authorization = "Bearer {{token}}" }
+json = { name = "Ada", role = "admin" }
+save = { user_id = "/id" }
+
+[test.expect]
+status = 201
+json = { "/name" = "Ada" }
+
+[[test]]
+name = "Get user"
+url = "/users/{{user_id}}"
+query = { fields = "name,role" }
+
+[test.expect]
+status = 200
+headers = { content-type = "application/json" }
+body_contains = "Ada"
+```
+
+Tests run in order, top to bottom. A test that fails doesn't stop the
+others, but values it would have saved are not set, so tests that need
+them are reported as skipped.
+
+## Variables
+
+Write `{{name}}` in a URL, query value, header, body or JSON value. Values
+come from, in order (later ones win):
+
+1. `[vars]` in the file;
+2. the chosen environment, `[env.NAME]` (`--env NAME`, or the picker in the
+   app);
+3. `--var name=value` on the command line;
+4. values saved by earlier tests in the same run (`save`).
+
+In a `json` body, a string that is exactly `"{{name}}"` keeps the variable's
+type, so a saved number stays a number.
+
+Every `{{name}}` is checked when the file is loaded, before any request is
+sent: a misspelt name is reported with the test it is in.
+
+## Environments and `base_url`
+
+Each `[env.NAME]` table holds variables that replace `[vars]` for that run;
+usually it sets its own `base_url`. Names may use letters, digits, `_` and
+`-`.
+
+A `url` that starts with `/` is added to `{{base_url}}`, so `url = "/users"`
+with `--env local` sends to `http://localhost:3000/users`. Full URLs
+(`https://…`, `{{catcher}}/…`) are sent as they are.
+
+Running a folder of files with `--env NAME` is allowed when some files have
+no environments: they just use their `[vars]`. A file that has environments,
+but not `NAME`, is an error.
+
+## A test
+
+| Key | What it does |
+| --- | --- |
+| `name` | Shown in results. Required. |
+| `method` | `GET` if left out. Any case. |
+| `url` | A full URL, or a path added to `{{base_url}}`. Required. |
+| `query` | Table of query parameters, encoded and added to the URL. |
+| `headers` | Table of request headers. |
+| `body` | A raw request body (text). |
+| `json` | A request body as JSON; also sets `Content-Type: application/json`. Use `body` or `json`, not both. |
+| `save` | Table of `variable = "/json/pointer"`: values taken from the response for later tests. Saved only when the test passes. |
+| `replay` | Send a recorded webhook fixture (see below) instead of `body`/`json`. |
+| `sign` | Sign the request body: `{ scheme = "stripe", secret_env = "STRIPE_SECRET" }`. |
+| `[test.expect]` | What the response must look like. |
+| `[test.webhook]` | A webhook the app must send after the request. |
+
+### `[test.expect]`
+
+Anything left out is not checked.
+
+| Key | Check |
+| --- | --- |
+| `status` | The exact status code, 100–599. |
+| `headers` | Table of header name → exact value (names not case-sensitive). |
+| `body_contains` | The body contains this text. |
+| `json` | Table of JSON Pointer → expected value, like `{ "/user/id" = 42, "/ok" = true }`. |
+
+JSON Pointers ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)) start
+with `/` and name keys and array indexes: `/items/0/id`.
+
+## Webhooks in a test
+
+When any test has a `[test.webhook]` table, Hermetic starts a webhook
+catcher for the file. Its address is `{{catcher}}`: give it to your app as
+the webhook URL. After the test's request, Hermetic waits for a webhook that
+matches and checks it like a response.
+
+```toml
+[[test]]
+name = "payment succeeds"
+method = "POST"
+url = "/payments"
+json = { amount = 2500, webhook_url = "{{catcher}}/hooks/payments" }
+
+[test.webhook]
+method = "POST"            # any method if left out
+path = "/hooks/payments"   # any path if left out
+within = 5                 # seconds to wait (default 10)
+json = { "/type" = "payment.succeeded" }
+signature = { scheme = "stripe", secret_env = "STRIPE_WEBHOOK_SECRET" }
+```
+
+`[test.webhook]` takes the same `headers`, `body_contains` and `json` checks
+as `[test.expect]`, plus `signature`. Only a webhook that arrives after the
+test's request starts counts, so a leftover from an earlier test can't make
+a later one pass.
+
+The catcher listens on `127.0.0.1` on a free port. To choose:
+
+```toml
+[catcher]
+port = 7878
+host = "0.0.0.0"   # for an app in a container or on another machine
+```
+
+## Signatures
+
+`sign` (on a test) signs its request; `signature` (in `[test.webhook]`)
+checks a webhook's signature. Both take a `scheme` and either `secret` or
+`secret_env`:
+
+| Scheme | Header |
+| --- | --- |
+| `stripe` | `Stripe-Signature: t=<time>,v1=<hex>` over `<time>.<body>` |
+| `github` | `X-Hub-Signature-256: sha256=<hex>` |
+| `shopify` | `X-Shopify-Hmac-Sha256: <base64>` |
+
+Prefer `secret_env = "VAR"`: the secret is read from an environment
+variable, so it is never written in a file or committed to git.
+
+## Recording and replaying webhooks
+
+```sh
+hermetic catch --port 7878 --record fixtures/
+```
+
+saves each webhook that arrives as a fixture file. A test then sends one
+again, with its method, headers and exact body, to your handler:
+
+```toml
+[[test]]
+name = "handler accepts a recorded payment webhook"
+replay = "fixtures/001-post-hooks-payments.toml"   # relative to this file
+url = "{{app}}/webhooks/payments"
+sign = { scheme = "stripe", secret_env = "STRIPE_WEBHOOK_SECRET" }   # re-sign it
+expect.status = 200
+```
+
+A replayed body is sent exactly as recorded: placeholders in it are not
+filled in, as that would break signatures. `headers` on the test are added
+to the recorded ones, or replace one of the same name.
+
+## curl
+
+In the desktop app, the **curl** button in the request list turns a pasted
+curl command into a request (method, URL, query, headers, body; `-u` becomes
+a Basic `Authorization` header). The **</>** button next to Send copies the
+selected request, with variables filled in, as a curl command.
+
+Not supported yet: file uploads (`-F`, `-T`) and bodies read from files
+(`-d @file`). Hermetic says so instead of guessing.

@@ -2,9 +2,11 @@
 
 # Hermetic
 
-**Hermetic API and webhook testing.** Write API tests as small TOML files, and
-make webhooks part of the test: Hermetic catches them on your own machine,
-checks them (signatures included), records them and replays them, all offline.
+**Hermetic API and webhook testing.** Build and send API requests in a
+desktop editor or write them as small TOML files, kept in your git repo like
+code. Webhooks are part of the test: Hermetic catches them on your own
+machine, checks them (signatures included), records them and replays them,
+all offline. No account, no cloud, no telemetry.
 
 It comes as a command-line tool (`hermetic`) and a desktop app for Windows,
 macOS and Linux (including 64-bit Raspberry Pi OS).
@@ -34,6 +36,12 @@ they open normally. The Windows and Linux builds are not code-signed yet:
 
 ## The desktop app
 
+- **Request editor:** requests in a sidebar; method, URL (variables
+  highlighted) and Send; tabs for query parameters, body, headers, checks
+  and values to save; the response with status, time, size and
+  line-numbered, coloured JSON. Pick an environment and see the git branch
+  at the top. Paste a curl command to make a request, or copy one out as
+  curl. Saving keeps your file's comments and layout, so diffs stay small.
 - **Webhooks:** start a catcher on a local port, point your app (or Stripe,
   GitHub…) at it, and see each webhook live with its headers and body.
   Save any of them as a fixture file.
@@ -41,14 +49,16 @@ they open normally. The Windows and Linux builds are not code-signed yet:
   as recorded or re-signed for Stripe, GitHub or Shopify with your test
   secret. The secret stays in memory and is never saved.
 - **Fixtures:** open a folder of fixtures to browse and replay them.
-- **Tests:** add test files and run them; each test's result appears as soon
-  as it finishes, with what went wrong when one fails.
+- **Tests:** add test files, edit them, and run them in an environment;
+  each test's result appears as soon as it finishes, with what went wrong
+  when one fails.
 
 ## The CLI
 
 ```sh
 hermetic send https://example.com                   # one request
 hermetic test samples/example.toml                  # run test files
+hermetic test api/*.toml --env staging              # ... in an environment
 hermetic catch --port 7878 --record fixtures/       # catch (and save) webhooks
 hermetic replay fixtures/*.toml --to http://localhost:3000/webhooks \
   --sign stripe --secret-env STRIPE_WEBHOOK_SECRET    # send them again, re-signed
@@ -58,24 +68,34 @@ A test file is a list of requests and what to expect back:
 
 ```toml
 [vars]
-base = "http://localhost:3000"
+base_url = "https://api.example.com"
+
+[env.local]                            # hermetic test --env local
+base_url = "http://localhost:3000"
 
 [[test]]
 name = "create a payment"
 method = "POST"
-url = "{{base}}/payments"
+url = "/payments"                      # added to {{base_url}}
 json = { amount = 2500, currency = "inr" }
 save = { payment_id = "/id" }          # use {{payment_id}} in later tests
 
 [test.expect]
 status = 201
 json = { "/status" = "pending" }
+
+[[test]]
+name = "get the payment"
+url = "/payments/{{payment_id}}"
+query = { expand = "customer" }
+expect.status = 200
 ```
 
 A test can also wait for the webhook your app sends because of the request
 (`[test.webhook]`, delivered to the file's own catcher at `{{catcher}}`),
 check its signature, and replay recorded fixtures. See [`samples/`](samples/)
-for working examples of each.
+for working examples of each, and [docs/test-files.md](docs/test-files.md)
+for the whole format.
 
 ## Build from source
 
@@ -99,7 +119,14 @@ cd app && bun install && bun run tauri build
 
 The engine is a Rust library (`src/`); the CLI (`src/main.rs`) and the desktop
 app (`app/`, Tauri 2 with Svelte 5) both use it, so they behave the same.
-Plans are in [ROADMAP.md](ROADMAP.md).
+## Principles, security and plans
+
+- [PRINCIPLES.md](PRINCIPLES.md): free and open source (the Open Source
+  Definition and the four freedoms), local-first, secure by design (OWASP),
+  collections as code.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability privately.
+- [ROADMAP.md](ROADMAP.md): what's done, what's next (Bruno collections,
+  scripts, API docs generation, IDE plugins) and later.
 
 ## License
 

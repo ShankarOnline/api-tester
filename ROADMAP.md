@@ -1,135 +1,156 @@
 # Roadmap
 
-Pace: 1 hour a day, 2027–2030. The goal is a lightweight, user-friendly suite of
-tools that run on Nix and Raspberry-Pi-class machines.
+Hermetic is an open-source, local-first API and webhook tester: collections
+are plain files in your git repo, everything runs on your own machine, and
+webhooks are part of the test. It is built 1 hour a day, so milestones are
+ordered, not dated. How it is built is in [PRINCIPLES.md](PRINCIPLES.md).
 
-Unique angle: **an API tester where webhooks are part of the test, recorded and
-replayable offline.**
+Longer term (2027–2030) Hermetic is the first tool of a lightweight suite of
+apps that run on Nix and Raspberry-Pi-class machines.
 
-## Year 1 (2027): Rust + the API tester CLI
+## Done
 
-- [x] Hermetic Nix build (crane): `nix build`, `nix flake check`
-- [x] Send a request: `clap` for arguments + `reqwest`; print status, headers, body
-- [x] Test files: requests + assertions (status, headers, JSON body)
-- [x] Variables and chaining (use a value from one response in the next request)
-- [x] **Local webhook catcher**: a small `axum` server that receives webhooks
-      your app *sends*, with no public URL needed
-- [x] **Wait for a webhook in a test**: e.g. `POST /payments`, then expect
-      `payment.succeeded` within 10 s and assert on its body
-- [x] **Record and replay webhooks**: save captured webhooks as fixtures in the
-      repo and replay them in tests offline (hermetic)
-- [x] **Signature checks**: verify and re-sign HMAC signatures (Stripe, GitHub,
-      Shopify, …)
+**v0.1: the engine, the CLI and the desktop app** (released, signed and
+notarized on macOS)
 
-## Year 2 (2028): GUI, packaging, public release
+- [x] Rust engine and `hermetic` CLI; Nix build (`nix build`, `nix flake check`)
+- [x] Send a request; test files with checks on status, headers, body text
+      and JSON (JSON Pointers)
+- [x] Variables, and chaining: save a value from one response for the next
+- [x] Local webhook catcher, with no public URL needed
+- [x] Wait for a webhook in a test and check it like a response
+- [x] Record webhooks as fixtures and replay them offline
+- [x] Verify and re-sign HMAC signatures (Stripe, GitHub, Shopify)
+- [x] Desktop app (Tauri 2, Svelte 5): webhook inspector (live list, save as
+      fixture, replay with re-signing, open a folder of fixtures) and a Tests
+      screen with live per-test results
+- [x] Releases for Windows, macOS (universal) and Linux x64/ARM64, including
+      Raspberry Pi; the website at toggleminds.com/hermetic
 
-- [ ] Tauri v2 desktop UI (frontend built with Bun): started with the webhook
-      inspector (catch, live list, headers and body, save as fixture, replay
-      with re-signing, open a folder of fixtures) and a Tests screen that runs
-      test files with live per-test results
-- [ ] **Request editor + environments** (in progress), laid out like Bruno:
-      requests in a sidebar, method + URL (variables highlighted) + Send,
-      request tabs on the left and the response (line numbers, status, time,
-      size) on the right, environment and git branch at the top.
-      `[env.NAME]` tables with their own `base_url` (`--env` on the CLI),
-      paste a curl command or copy one out
-- [ ] **Collections as folders**: a folder of test files (with subfolders) is
-      a collection, shown as a tree; run a folder, a file or one request
-- [ ] **Suites**: ordered runs of several files in one environment (stop on
-      failure, repeat), from the app and the CLI
-- [ ] **Pre- and post-request scripts**, like Bruno: JavaScript (with
-      Postman/Bruno-style `req`/`res`/`bru` objects) and Rhai built in, external
-      commands (Node, Python, Kotlin, Gradle, …) fed JSON, and no-code steps.
-      Two modes, as in Bruno: **Safe Mode** (default; sandboxed, no files,
-      network or processes) and **Developer Mode** (full access, needed for
-      external commands), chosen per folder and remembered
-- [ ] **Import** Postman and Bruno collections (and curl) into test files
-- [ ] Parameter on/off switches and descriptions; Auth tab (Bearer, Basic,
-      API key, OAuth 2)
+**Next release (v0.2), already on `main`**
 
-### Bruno as the foundation, in Rust (decided 2026-12-31)
+- [x] Request editor laid out like Bruno: requests in a sidebar; method, URL
+      with highlighted variables and Send; Params, Body, Headers, Checks and
+      Save tabs; the response with status, time, size and line-numbered JSON;
+      git branch and environment at the top; saving keeps comments and layout
+- [x] Environments: `[env.NAME]` with their own `base_url`, paths joined to
+      it, `query` tables, `--env` on the CLI
+- [x] curl: paste a command as a request, copy a request as curl
+- [x] [PRINCIPLES.md](PRINCIPLES.md), [SECURITY.md](SECURITY.md) and the
+      [test file reference](docs/test-files.md)
 
-Bruno (github.com/usebruno/bruno) is MIT-licensed: its code is ported to
-Rust package by package, keeping its copyright notice (Anoop M D, Anusree
-P S and contributors) in `THIRD_PARTY.md` and the ported files.
+## Now: v0.3, Bruno collections, in Rust
 
-- **Formats, all native and equal**: Bruno `.bru` files, OpenCollection
-  YAML, Hermetic `.toml`, and REST Client `.http` files: each read and
-  written, so a Bruno (or REST Client) repo opens in Hermetic as it is.
-  Hermetic's extras (webhooks, fixtures, signatures) as extra blocks.
-- **Order**: 1) collection formats and folders (bruno-lang, bruno-schema,
-  bruno-filestore → Rust; sidebar tree); 2) scripts: bruno-js → QuickJS
-  via rquickjs with the same `bru`/`req`/`res` API, Safe Mode and
-  Developer Mode; alongside, OpenAPI docs generation (below). Then auth
-  (bruno-requests), importers (bruno-converters), mock server
-  (bruno-mock-server), response queries (bruno-query).
-- **IDE plugins** that look native in each IDE, sharing the Rust engine
-  (the `hermetic` binary as a language-server-style backend):
-  - VS Code: an extension with a tree view, webview panels and Test
-    Explorer integration (like Thunder Client and REST Client);
-  - IntelliJ platform: a plugin with a tool window, run configurations
-    and HTTP-file support;
-  - Eclipse: a plugin with views and launch configurations.
+Bruno ([usebruno/bruno](https://github.com/usebruno/bruno)) is the model for
+Hermetic's beliefs and interface, and its code is the foundation: ported to
+Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-port).
 
-### Bruno's DNA, and further (decided 2026-12-31)
+- [ ] **Collection formats, all native and equal**: Bruno `.bru` files,
+      OpenCollection YAML, Hermetic `.toml`, and REST Client `.http` files,
+      each read and written, so a Bruno or REST Client repo opens in
+      Hermetic as it is. Hermetic's extras (webhooks, fixtures, signatures)
+      go in extra blocks. (Ports `bruno-lang`, `bruno-schema`,
+      `bruno-filestore`.)
+- [ ] **Collections as folders**: a folder (with subfolders) is a
+      collection, shown as a tree in the sidebar, with folder-level
+      variables, headers and auth; run a folder, a file or one request
+- [ ] Parameters with on/off switches and descriptions
+- [ ] Collection and folder environments, shared by every file in them
 
-Bruno's beliefs, which Hermetic shares: collections are code (plain files in
-the repo, reviewed like code); local-first (requests go straight from your
-machine, no vendor proxy, no cloud copy); no accounts; an open, diffable
-format; access control is whatever the git repo already has; a focused tool,
-not an "API platform".
+## Next: v0.4, scripts and API docs
 
-Where Hermetic goes further than Bruno:
-
-- **Rust-native end to end**: one small static binary for CI (and the Pi),
-  the same engine in the app; no Node or Electron. Installers of a few MB.
-- **Webhooks are part of the test**: catch, wait for, check signatures,
-  record and replay (Bruno has none of this).
-- **Truly hermetic runs**: record real API responses as fixtures (like VCR
-  cassettes) and replay them, so tests run offline and the same every time
-  in CI. Turn a recording into a **local mock server** for the frontend team.
-- **Self-hosted relay** for webhooks from the internet (on your own Pi), so
-  no third-party tunnel sees your traffic.
-- **Git built in, in Rust** (gitoxide): see changed files, diff before
-  saving, commit and pull from the app, for people who don't use git
-  every day (a gap in Bruno's approach).
-- **Secrets never land in git**: `secret_env`, the OS keychain, and a
-  git-ignored local secrets file, with a warning before a secret-looking
-  value is saved into a test file.
-- **HTML out**: run reports and API docs as one self-contained HTML page,
-  from the app or `hermetic test --report report.html`, to attach to a CI run
-  or a pull request.
-- **API docs when the developer wrote none**: infer an OpenAPI 3.1 spec
+- [ ] **Pre- and post-request scripts**, like Bruno: JavaScript in an
+      embedded engine (QuickJS, through `rquickjs`) with Bruno's and
+      Postman's `bru`/`pm`, `req` and `res` objects; Rhai; external
+      commands (Node, Python, Kotlin, Gradle, …) fed JSON; and no-code steps.
+      (Ports `bruno-js`.)
+- [ ] **Safe Mode and Developer Mode**: scripts run sandboxed by default (no
+      files, network or processes); Developer Mode gives full access and is
+      needed for external commands; chosen per folder and remembered
+- [ ] **API docs when the developer wrote none**: infer an OpenAPI 3.1 spec
       (Swagger / FastAPI style) from the requests Hermetic sends and the
-      responses it sees: paths with parameters (`/users/{id}`), methods, query
-      and headers, request and response JSON schemas merged across responses,
-      examples, status codes, auth and webhooks. `hermetic docs` writes
-      `openapi.yaml` into the repo (reviewed like code; hand edits kept on the
-      next run) and publishes it as one HTML page with Redocly, or as a
-      Docusaurus site (OpenAPI docs plugin).
-- **Contracts**: import OpenAPI, check responses against the schema.
-- **Monitors without a SaaS**: scheduled runs on your own machine or Pi,
-  with notifications.
-- **Load runs**: the Rust engine can send thousands of requests a second for
-  a quick load check, without a separate tool.
-- No telemetry, no AI training on your data, nothing leaves your machine
-  unless you send it.
+      responses it sees: paths with parameters (`/users/{id}`), methods,
+      query and headers, request and response JSON schemas merged across
+      responses, examples, status codes, auth and webhooks.
+      `hermetic docs` writes `openapi.yaml` into the repo (reviewed like
+      code; hand edits kept on the next run) and publishes it as one HTML
+      page with Redocly, or as a Docusaurus site
 
-- [ ] Nix packaging for the GUI (crane + bun2nix)
-- [ ] aarch64 cross-build for Raspberry Pi
-- [ ] **Self-hosted webhook relay** (replaces smee.io): runs on your own Pi,
-      reached through Tailscale Funnel or Cloudflare Tunnel, and forwards
-      webhooks from outside services to a developer's machine. Needs hosting,
-      abuse and security design.
-- [ ] Webhook inspector in the GUI: live list, replay, edit and re-send
-- [ ] Public release
+## Then: v0.5 to v1.0
 
-## Year 3 (2029): Shared toolkit + first productivity app
+- [ ] **Auth tab**: Bearer, Basic, API key, OAuth 2, AWS Signature, Digest
+      (ports `bruno-requests`)
+- [ ] **Importers**: Postman, Insomnia, Hoppscotch, OpenAPI and HAR into
+      collections (ports `bruno-converters`)
+- [ ] **Suites**: ordered runs of folders in one environment (stop on
+      failure, repeat, data files), from the app and the CLI
+- [ ] **HTML reports**: `hermetic test --report report.html`, one
+      self-contained page to attach to a CI run or a pull request; JUnit XML
+      for CI systems
+- [ ] **Secrets never land in git**: the OS keychain and a git-ignored local
+      secrets file, with a warning before a secret-looking value is saved
+- [ ] **Git built in, in Rust** (gitoxide): changed files, diff before
+      saving, commit and pull from the app
+- [ ] **Recorded API responses** (like VCR cassettes): run tests offline and
+      the same every time in CI
+- [ ] **Mock server** from a recording or an OpenAPI file (ports
+      `bruno-mock-server`)
+- [ ] **Contracts**: check responses against an OpenAPI schema
+- [ ] Response queries and filters (ports `bruno-query`); GraphQL, gRPC and
+      WebSocket requests
+- [ ] Security: a CycloneDX SBOM with each release, `cargo deny` and
+      `cargo audit` in CI, signed Windows builds, checksums for every download
+- [ ] Nix packaging for the desktop app (crane + bun2nix)
+- [ ] **v1.0**: file formats stable, with a promise not to break them
 
-- [ ] Extract a shared toolkit (UI, storage, sync) from the API tester
-- [ ] First productivity app (Typst/IronCalc-based)
+## IDE plugins
 
-## Year 4 (2030): Suite + messaging
+The same collections, run by the same Rust engine (the `hermetic` binary as
+a language-server-style backend), inside the IDE, looking native there:
 
-- [ ] Bring the apps together as a suite
-- [ ] Messaging
+- [ ] **VS Code**: a tree view of collections, the request editor as a
+      webview, results in the Test Explorer, `.bru` and `.http` editing with
+      Send links (like Thunder Client and REST Client)
+- [ ] **IntelliJ platform** (IntelliJ IDEA, PyCharm, WebStorm, Rider, …): a
+      tool window, run configurations, gutter Send icons
+- [ ] **Eclipse**: views and launch configurations
+
+## Later
+
+- [ ] **Self-hosted webhook relay** (instead of smee.io or a third-party
+      tunnel): runs on your own Pi, reached through Tailscale Funnel or
+      Cloudflare Tunnel, and forwards webhooks from outside services to a
+      developer's machine. Needs hosting, abuse and security design.
+- [ ] **Monitors without a SaaS**: scheduled runs on your own machine or Pi,
+      with notifications
+- [ ] **Load runs**: thousands of requests a second from the Rust engine for a
+      quick load check
+- [ ] Shared toolkit (UI, storage, sync) taken from Hermetic, then the first
+      productivity app (Typst/IronCalc-based), a suite, and messaging
+
+## Where Hermetic goes further than Bruno
+
+Bruno's beliefs, which Hermetic shares: collections are code, local-first,
+no accounts, an open and diffable format, access control is whatever the git
+repo already has, and a focused tool rather than an "API platform".
+
+Beyond Bruno: one Rust engine and a small static binary (no Node or
+Electron, runs on a Pi); webhooks as part of the test, with signatures,
+recording and replay; truly hermetic offline runs; API docs generated from
+traffic; git built in; HTML reports; IDE plugins on the same engine; and no
+telemetry at all.
+
+## Licensing the Bruno port
+
+Bruno is MIT-licensed; Hermetic is Apache-2.0. MIT allows its code to be
+used in a project under another licence, so ported code becomes part of
+Hermetic and is distributed under Apache-2.0, on one condition: Bruno's
+copyright and MIT notice travel with it. So:
+
+- each ported file starts with both notices: Hermetic's Apache-2.0 header,
+  and "Portions ported from Bruno, Copyright (c) 2022 Anoop M D, Anusree P S
+  and Contributors, MIT License";
+- `THIRD_PARTY.md` lists what was ported from where and holds Bruno's full
+  MIT licence text, and it ships with every release.
+
+The same applies to any other permissively licensed code Hermetic builds on.
