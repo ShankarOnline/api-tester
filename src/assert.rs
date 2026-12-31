@@ -67,6 +67,25 @@ impl Expr {
         None
     }
 
+    /// What follows a request's name in a `.http` file's reference, like
+    /// `response.body.$.items[0].id` (JSONPath), `response.body.*` (the whole
+    /// body) or `response.headers.Location`. None for what Hermetic can't
+    /// read yet (the request's own parts, XPath, JSONPath filters).
+    pub fn parse_reference(path: &str) -> Option<Expr> {
+        let rest = path.trim().strip_prefix("response.")?;
+        if let Some(name) = rest.strip_prefix("headers.") {
+            return Some(Expr::Header(name.trim().to_ascii_lowercase()));
+        }
+        let body = rest.strip_prefix("body")?;
+        if body.is_empty() || body == ".*" {
+            return Some(Expr::Body(Vec::new()));
+        }
+        let json = body.strip_prefix('.')?;
+        let json = json.strip_prefix("asJson.").unwrap_or(json);
+        let keys = json.strip_prefix('$')?;
+        path_keys(keys).map(Expr::Body)
+    }
+
     /// The value in this response, or None if it's not there (JavaScript's
     /// `undefined`). A body that isn't JSON is a string.
     pub fn eval(&self, response: &Response) -> Option<Value> {

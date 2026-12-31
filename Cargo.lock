@@ -533,6 +533,7 @@ dependencies = [
  "clap",
  "hex",
  "hmac",
+ "rand",
  "regex",
  "reqwest",
  "serde",

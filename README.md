@@ -104,6 +104,14 @@ in `my-api` (environments, inherited headers, auth and variables, and its
 folder tree with Bruno's request tabs, and saves edits back to the `.bru`
 or `.yml` files. See [docs/bruno.md](docs/bruno.md) for what runs today.
 
+**`.http` files** from VS Code's REST Client, JetBrains IDEs and Visual
+Studio run too: `hermetic test api.http --env local` sends each request in
+order, with file variables, `{{$guid}}` and the other generated values,
+environments from `http-client.env.json` or VS Code's settings, and
+`{{login.response.body.$.token}}` passing values from one response to the
+next request. A `# @assert res.status eq 200` comment adds a check, and the
+other tools read it as a comment. See [docs/http.md](docs/http.md).
+
 ## Build from source
 
 With [Nix](https://nixos.org) (flakes):

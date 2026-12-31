@@ -28,6 +28,35 @@ pub fn is_set(name: &str, vars: &Vars) -> bool {
         || name
             .strip_prefix(PROCESS_ENV)
             .is_some_and(|env| std::env::var_os(env).is_some())
+        || name.strip_prefix('%').is_some_and(|n| is_set(n, vars))
+        || crate::dynamic::is_known(name)
+}
+
+/// What may go inside `{{ }}`: a variable name, or one of the forms `.http`
+/// files use: `$guid` and other generated values (see [`crate::dynamic`]),
+/// `%name` (the value, URL-encoded) and `login.response.body.$.id` (a value
+/// from the response of the request named `login`).
+fn is_placeholder(name: &str) -> bool {
+    is_valid_name(name)
+        || name.strip_prefix('%').is_some_and(is_valid_name)
+        || crate::dynamic::looks_dynamic(name)
+        || is_response_reference(name)
+}
+
+/// `login.response.body.$.id` or `login.response.headers.Location`: part of
+/// the response (or request) of the request named `login`, in a `.http`
+/// file. Gives the request's name and the rest.
+pub fn response_reference(name: &str) -> Option<(&str, &str)> {
+    let (request, rest) = name.split_once('.')?;
+    let ok = !request.is_empty()
+        && request.chars().all(|c| c.is_alphanumeric() || c == '_')
+        && (rest.starts_with("response.") || rest.starts_with("request."))
+        && !rest.contains(['{', '}', '\n']);
+    ok.then_some((request, rest))
+}
+
+fn is_response_reference(name: &str) -> bool {
+    response_reference(name).is_some()
 }
 
 /// A piece of text: either plain text or a `{{name}}` placeholder.
@@ -44,7 +73,7 @@ fn pieces(mut s: &str) -> Vec<Piece<'_>> {
         let after = &s[start + 2..];
         let Some(len) = after.find("}}") else { break };
         let name = after[..len].trim();
-        if !is_valid_name(name) {
+        if !is_placeholder(name) {
             out.push(Piece::Text(&s[..start + 2]));
             s = after;
             continue;
@@ -111,6 +140,13 @@ pub fn render_json(value: &Value, vars: &Vars) -> Result<Value> {
 fn lookup(name: &str, vars: &Vars) -> Result<Value> {
     if let Some(value) = vars.get(name) {
         return Ok(value.clone());
+    }
+    if let Some(plain) = name.strip_prefix('%') {
+        let text = as_text(&lookup(plain, vars)?);
+        return Ok(Value::from(crate::dynamic::encode_component(&text)));
+    }
+    if let Some(value) = crate::dynamic::value(name, vars) {
+        return value;
     }
     if let Some(env) = name.strip_prefix(PROCESS_ENV) {
         return match std::env::var(env) {

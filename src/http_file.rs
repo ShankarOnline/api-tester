@@ -1,0 +1,1124 @@
+//! `.http` and `.rest` files, as VS Code's REST Client and JetBrains' HTTP
+//! Client write them: requests separated by `###`, each a request line,
+//! headers, a blank line and a body.
+//!
+//! ```text
+//! @base = {{host}}/api
+//!
+//! ### Log in
+//! # @name login
+//! # @assert res.status eq 200
+//! POST {{base}}/login
+//! Content-Type: application/json
+//!
+//! {"user": "ada"}
+//!
+//! ###
+//! GET {{base}}/me
+//! Authorization: Bearer {{login.response.body.$.token}}
+//! ```
+//!
+//! What's read, following REST Client's parser and JetBrains' published
+//! format (see THIRD_PARTY.md):
+//!
+//! - Requests: the method (GET if left out), the URL (with query lines
+//!   starting `?` or `&`, or indented, added to it), `HTTP/1.1` dropped,
+//!   headers, the body (from a file with `< path`), GraphQL bodies
+//!   (`X-Request-Type: GraphQL`), and `curl` commands.
+//! - Names: `# @name`, else the text after `###`, else the method and URL.
+//! - File variables (`@name = value`), filled in where they're used.
+//! - `{{name.response.body.$.path}}` and `.response.headers.Name`: a value
+//!   from the response of the request named `name`.
+//! - Generated values like `{{$guid}}` (see [`crate::dynamic`]).
+//! - Environments from `http-client.env.json` (and
+//!   `http-client.private.env.json`) and from VS Code's
+//!   `rest-client.environmentVariables` setting, with `$shared`.
+//! - Hermetic's own: `# @assert expression operator value`, Bruno's
+//!   assertions, which the other tools read as comments.
+//!
+//! JetBrains' response handler scripts (`> {% ... %}`) wait for scripts in
+//! v0.4; the rest of each request runs now.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+
+use crate::assert::{Assertion, Expr};
+use crate::testfile::{TestCase, TestFile};
+use crate::vars::{self, Vars};
+
+/// True for a `.http` or `.rest` file.
+pub fn is_http(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("http") || e.eq_ignore_ascii_case("rest"))
+}
+
+/// The methods a request line may start with (REST Client's and JetBrains').
+const METHODS: &[&str] = &[
+    "GET",
+    "POST",
+    "PUT",
+    "DELETE",
+    "PATCH",
+    "HEAD",
+    "OPTIONS",
+    "CONNECT",
+    "TRACE",
+    "LOCK",
+    "UNLOCK",
+    "PROPFIND",
+    "PROPPATCH",
+    "COPY",
+    "MOVE",
+    "MKCOL",
+    "MKCALENDAR",
+    "ACL",
+    "SEARCH",
+];
+
+/// A whole file: its requests and file variables.
+#[derive(Debug, Default)]
+pub struct HttpFile {
+    /// `@name = value` lines, in order, with `\n`-style escapes read.
+    pub vars: Vec<(String, String)>,
+    pub requests: Vec<Request>,
+}
+
+/// One request, as written.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Request {
+    /// The text after the `###` above it, if any.
+    pub title: String,
+    /// `# @name` (REST Client and JetBrains).
+    pub name: Option<String>,
+    /// Other `# @key value` lines above the request line.
+    pub meta: Vec<(String, String)>,
+    /// Upper case; GET if the request line has none.
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// The body's lines, without comment lines or blank lines around it.
+    pub body: Vec<String>,
+    /// A `curl` command instead of a request line.
+    pub curl: Option<String>,
+    /// Response handlers (`> {% %}`, `> file.js`), response references
+    /// (`<> file`) and output files (`>> file`): what Hermetic doesn't do.
+    pub extras: Vec<String>,
+    /// The lines this request's part of the file covers (after its `###`).
+    pub lines: Range<usize>,
+    /// The request line's number, from 1.
+    pub line: usize,
+}
+
+impl Request {
+    /// The name shown and used in results.
+    pub fn display_name(&self) -> String {
+        if let Some(name) = &self.name {
+            return name.clone();
+        }
+        if !self.title.is_empty() {
+            return self.title.clone();
+        }
+        let url = self.url.split('?').next().unwrap_or_default();
+        format!("{} {url}", self.method)
+    }
+
+    /// The value of a `# @key` line.
+    pub fn meta(&self, key: &str) -> Option<&str> {
+        self.meta
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+fn is_comment(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with('#') || t.starts_with("//")
+}
+
+fn is_separator(line: &str) -> bool {
+    line.starts_with("###")
+}
+
+/// `# @key value` or `// @key value`.
+fn metadata(line: &str) -> Option<(String, String)> {
+    let t = line.trim_start();
+    let t = t.strip_prefix('#').or_else(|| t.strip_prefix("//"))?;
+    let t = t.trim_start_matches(['#', '/']).trim_start();
+    let t = t.strip_prefix('@')?;
+    let end = t
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .unwrap_or(t.len());
+    if end == 0 {
+        return None;
+    }
+    let value = t[end..].trim();
+    // JetBrains also writes `# @name = value`.
+    let value = value.strip_prefix('=').map_or(value, str::trim);
+    Some((t[..end].to_string(), value.to_string()))
+}
+
+/// `@name = value`: a file variable.
+fn file_variable(line: &str) -> Option<(String, String)> {
+    let t = line.trim_start().strip_prefix('@')?;
+    let (name, value) = t.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        return None;
+    }
+    Some((name.to_string(), unescape(value.trim())))
+}
+
+/// REST Client's escapes in file variables: `\n`, `\r`, `\t`, and `\x` for x.
+fn unescape(value: &str) -> String {
+    let mut out = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
+}
+
+/// A line that ends the body: a response handler, reference or output file.
+fn is_extra(line: &str) -> bool {
+    line.starts_with("> ") || line.starts_with(">>") || line.starts_with("<> ") || line == ">"
+}
+
+/// The method and URL in a request line.
+fn request_line(line: &str) -> (String, String) {
+    let line = line.trim();
+    let (method, rest) = match line.split_once(char::is_whitespace) {
+        Some((first, rest)) if METHODS.iter().any(|m| m.eq_ignore_ascii_case(first)) => {
+            (first.to_ascii_uppercase(), rest.trim())
+        }
+        _ => ("GET".to_string(), line),
+    };
+    // `HTTP/1.1` at the end isn't part of the URL.
+    let url = match rest.rsplit_once(char::is_whitespace) {
+        Some((url, version)) if version.to_ascii_uppercase().starts_with("HTTP/") => url.trim_end(),
+        _ => rest,
+    };
+    (method, url.to_string())
+}
+
+impl HttpFile {
+    pub fn parse(text: &str) -> HttpFile {
+        // Editors on Windows may start the file with a byte order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let lines: Vec<&str> = text.lines().collect();
+        let mut file = HttpFile::default();
+        let mut start = 0;
+        let mut title = String::new();
+        for i in 0..=lines.len() {
+            if i < lines.len() && !is_separator(lines[i]) {
+                continue;
+            }
+            if let Some(request) = file.segment(&lines, start..i, &title) {
+                file.requests.push(request);
+            }
+            if i < lines.len() {
+                title = lines[i].trim_start_matches('#').trim().to_string();
+                start = i + 1;
+            }
+        }
+        file
+    }
+
+    /// Reads the lines between two `###`; None if there's no request in them.
+    fn segment(&mut self, lines: &[&str], range: Range<usize>, title: &str) -> Option<Request> {
+        #[derive(PartialEq)]
+        enum State {
+            Before,
+            Url,
+            Headers,
+            Body,
+            Extras,
+            Curl,
+        }
+        let mut state = State::Before;
+        let mut request = Request {
+            title: title.to_string(),
+            lines: range.clone(),
+            ..Request::default()
+        };
+        let mut curl = Vec::new();
+        let mut in_script = false;
+        for i in range {
+            let line = lines[i];
+            if in_script {
+                request.extras.last_mut()?.push_str(&format!("\n{line}"));
+                in_script = !line.contains("%}");
+                continue;
+            }
+            match state {
+                State::Before => {
+                    if line.trim().is_empty() {
+                    } else if is_comment(line) {
+                        if let Some((key, value)) = metadata(line) {
+                            if key == "name" {
+                                request.name = Some(value);
+                            } else {
+                                request.meta.push((key, value));
+                            }
+                        }
+                    } else if let Some(var) = file_variable(line) {
+                        self.vars.push(var);
+                    } else if line.trim_start().starts_with("curl ") || line.trim() == "curl" {
+                        request.line = i + 1;
+                        curl.push(line);
+                        state = State::Curl;
+                    } else {
+                        request.line = i + 1;
+                        (request.method, request.url) = request_line(line);
+                        state = State::Url;
+                    }
+                }
+                State::Curl => {
+                    if is_extra(line) {
+                        request.extras.push(line.to_string());
+                        in_script = line.contains("{%") && !line.contains("%}");
+                        state = State::Extras;
+                    } else if !is_comment(line) {
+                        curl.push(line);
+                    }
+                }
+                State::Url => {
+                    if is_comment(line) {
+                    } else if line.trim().is_empty() {
+                        state = State::Body;
+                    } else if line.trim_start().starts_with(['?', '&'])
+                        || line.starts_with([' ', '\t'])
+                    {
+                        request.url.push_str(line.trim());
+                    } else {
+                        state = State::Headers;
+                        header(&mut request, line);
+                    }
+                }
+                State::Headers => {
+                    if line.trim().is_empty() {
+                        state = State::Body;
+                    } else if !is_comment(line) {
+                        header(&mut request, line);
+                    }
+                }
+                State::Body => {
+                    if is_extra(line) {
+                        request.extras.push(line.to_string());
+                        in_script = line.contains("{%") && !line.contains("%}");
+                        state = State::Extras;
+                    } else if !is_comment(line) {
+                        request.body.push(line.to_string());
+                    }
+                }
+                State::Extras => {
+                    if is_extra(line) {
+                        request.extras.push(line.to_string());
+                        in_script = line.contains("{%") && !line.contains("%}");
+                    }
+                }
+            }
+        }
+        if state == State::Before {
+            return None;
+        }
+        if !curl.is_empty() {
+            request.curl = Some(curl.join("\n"));
+            request.method = "CURL".into();
+        }
+        while request.body.last().is_some_and(|l| l.trim().is_empty()) {
+            request.body.pop();
+        }
+        while request.body.first().is_some_and(|l| l.trim().is_empty()) {
+            request.body.remove(0);
+        }
+        Some(request)
+    }
+}
+
+fn header(request: &mut Request, line: &str) {
+    let (name, value) = line.split_once(':').unwrap_or((line, ""));
+    request
+        .headers
+        .push((name.trim().to_string(), value.trim().to_string()));
+}
+
+/// Replaces `{{name}}` and `{{%name}}` for every file variable, as REST
+/// Client does: the value is put in as text, and may hold other variables.
+fn fill_file_vars(text: &str, vars: &BTreeMap<String, String>) -> String {
+    if vars.is_empty() || !text.contains("{{") {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(len) = after.find("}}") else { break };
+        let inner = after[..len].trim();
+        let (encode, name) = match inner.strip_prefix('%') {
+            Some(name) => (true, name),
+            None => (false, inner),
+        };
+        out.push_str(&rest[..start]);
+        match vars.get(name) {
+            Some(value) if encode && !value.contains("{{") => {
+                out.push_str(&crate::dynamic::encode_component(value));
+            }
+            Some(value) => out.push_str(value),
+            None => out.push_str(&rest[start..start + 2 + len + 2]),
+        }
+        rest = &after[len + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// File variables with the ones they use filled in.
+fn resolved_file_vars(vars: &[(String, String)]) -> BTreeMap<String, String> {
+    let mut map: BTreeMap<String, String> = vars.iter().cloned().collect();
+    // Enough rounds for chains of variables; a loop stays as it is.
+    for _ in 0..map.len().min(16) {
+        let before = map.clone();
+        for value in map.values_mut() {
+            *value = fill_file_vars(value, &before);
+        }
+        if map == before {
+            break;
+        }
+    }
+    map
+}
+
+/// The text of a body, read as REST Client does: `< path` lines are the
+/// file's text, form bodies are joined, multipart uses CRLF.
+fn body_text(request: &Request, dir: &Path, content_type: &str) -> Result<Option<String>> {
+    if request.body.is_empty() {
+        return Ok(None);
+    }
+    let multipart = content_type.starts_with("multipart/form-data");
+    if content_type.starts_with("application/x-www-form-urlencoded")
+        && !request.body.iter().any(|l| l.starts_with('<'))
+    {
+        let mut out = String::new();
+        for (i, line) in request.body.iter().enumerate() {
+            if i > 0 && !line.starts_with('&') {
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+        return Ok(Some(out));
+    }
+    let newline = if multipart { "\r\n" } else { "\n" };
+    let mut out = String::new();
+    for (i, line) in request.body.iter().enumerate() {
+        match input_file(line) {
+            Some(path) => {
+                let full = if Path::new(path).is_absolute() {
+                    PathBuf::from(path)
+                } else {
+                    dir.join(path)
+                };
+                let bytes = std::fs::read(&full)
+                    .with_context(|| format!("could not read the body file {}", full.display()))?;
+                let text = String::from_utf8(bytes).map_err(|_| {
+                    anyhow::anyhow!(
+                        "{} isn't text: binary files in a body can't be sent from a .http file yet",
+                        full.display()
+                    )
+                })?;
+                out.push_str(&text);
+            }
+            None => out.push_str(line),
+        }
+        if i + 1 < request.body.len() || multipart {
+            out.push_str(newline);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// `< ./file.json` or `<@ ./file.json` (REST Client's "fill in variables").
+fn input_file(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix('<')?;
+    let rest = match rest.strip_prefix('@') {
+        Some(r) => r.trim_start_matches(|c: char| c.is_alphanumeric()),
+        None => rest,
+    };
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let path = rest.trim();
+    (!path.is_empty()).then_some(path)
+}
+
+/// A GraphQL body: the query, then (after a blank line) the variables.
+fn graphql_body(text: &str) -> String {
+    let (query, variables) = match text.find("\n\n") {
+        Some(at) => (&text[..at], text[at + 2..].trim()),
+        None => (text, ""),
+    };
+    let operation = query
+        .trim_start()
+        .strip_prefix("query")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .and_then(|rest| {
+            let name: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|c| !matches!(c, '@' | '{' | '(') && !c.is_whitespace())
+                .collect();
+            (!name.is_empty()).then_some(name)
+        });
+    let variables = if variables.is_empty() {
+        "{}"
+    } else {
+        variables
+    };
+    let operation = operation.map_or("null".to_string(), |o| Value::from(o).to_string());
+    // The variables go in as written, so `{{placeholders}}` in them work.
+    format!(
+        "{{\"query\":{},\"operationName\":{operation},\"variables\":{variables}}}",
+        Value::from(query)
+    )
+}
+
+/// The parts of a URL to put a query string after.
+fn with_query(url: &str, query: &[(String, String)]) -> String {
+    if query.is_empty() {
+        return url.to_string();
+    }
+    let mut out = url.to_string();
+    out.push(if url.contains('?') { '&' } else { '?' });
+    let pairs: Vec<String> = query
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "{}={}",
+                crate::dynamic::encode_component(k),
+                crate::dynamic::encode_component(v)
+            )
+        })
+        .collect();
+    out.push_str(&pairs.join("&"));
+    out
+}
+
+/// One request as a test.
+fn to_test(
+    request: &Request,
+    dir: &Path,
+    file_vars: &BTreeMap<String, String>,
+) -> Result<TestCase> {
+    let fill = |s: &str| fill_file_vars(s, file_vars);
+    let name = request.display_name();
+    if let Some(command) = &request.curl {
+        let parsed = crate::curl::parse(&fill(command)).context("in its curl command")?;
+        let mut case = TestCase::new(name, &parsed.method, with_query(&parsed.url, &parsed.query));
+        for (k, v) in parsed.headers {
+            add_header(&mut case.headers, &k, &v);
+        }
+        case.body = parsed.body;
+        return Ok(case);
+    }
+    let mut url = fill(&request.url);
+    let mut headers: BTreeMap<String, String> = BTreeMap::new();
+    let mut graphql = false;
+    for (k, v) in &request.headers {
+        // A file variable may hold a whole header line, as REST Client fills
+        // variables in before reading headers.
+        let filled = fill(k);
+        let (k, v) = if filled != *k && v.is_empty() && filled.contains(':') {
+            let (k, v) = filled.split_once(':').unwrap_or_default();
+            (k.trim().to_string(), v.trim().to_string())
+        } else {
+            (filled, v.clone())
+        };
+        let (k, v) = (&k, &v);
+        if reqwest::header::HeaderName::try_from(k.as_str()).is_err() {
+            let line = if v.is_empty() {
+                k.clone()
+            } else {
+                format!("{k}: {v}")
+            };
+            bail!("{line:?} isn't a header: put a blank line between the headers and the body");
+        }
+        if k.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        if k.eq_ignore_ascii_case("x-request-type") && v.eq_ignore_ascii_case("graphql") {
+            graphql = true;
+            continue;
+        }
+        add_header(&mut headers, k, &fill(v));
+    }
+    // A path with a Host header: the URL is put together from them.
+    if url.starts_with('/')
+        && let Some(host) = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+            .map(|(_, v)| v.clone())
+    {
+        let port = host.rsplit_once(':').map(|(_, p)| p);
+        let scheme = if matches!(port, Some("443" | "8443")) {
+            "https"
+        } else {
+            "http"
+        };
+        url = format!("{scheme}://{host}{url}");
+    }
+    let content_type = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut body = body_text(request, dir, &content_type)?.map(|b| fill(&b));
+    if graphql {
+        body = body.map(|b| graphql_body(&b));
+    }
+    let mut case = TestCase::new(name, &request.method, url);
+    case.headers = headers;
+    case.body = body;
+    for (key, value) in &request.meta {
+        match key.as_str() {
+            "assert" => {
+                let (lhs, rhs) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
+                let lhs = lhs.trim_end_matches(':');
+                let assertion = Assertion::parse(lhs, rhs.trim())
+                    .map_err(|e| anyhow::anyhow!("in @assert {value}: {e}"))?;
+                case.asserts.push(assertion);
+            }
+            "prompt" => {
+                let var = value.split_whitespace().next().unwrap_or_default();
+                case.notes.push(format!(
+                    "asks for {{{{{var}}}}} when sent from an editor: give it with --var {var}=..."
+                ));
+            }
+            "no-redirect" => case
+                .notes
+                .push("@no-redirect: Hermetic follows redirects anyway, for now".into()),
+            _ => {}
+        }
+    }
+    if request.extras.iter().any(|e| e.starts_with("> ")) {
+        case.notes.push(
+            "its response handler script runs once Hermetic has scripts (v0.4); the request runs now"
+                .into(),
+        );
+    }
+    Ok(case)
+}
+
+/// Headers given twice are joined, with `;` for cookies and `,` otherwise.
+fn add_header(headers: &mut BTreeMap<String, String>, name: &str, value: &str) {
+    if let Some((key, old)) = headers
+        .iter_mut()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+    {
+        let joiner = if key.eq_ignore_ascii_case("cookie") {
+            ";"
+        } else {
+            ","
+        };
+        old.push_str(joiner);
+        old.push_str(value);
+    } else {
+        headers.insert(name.to_string(), value.to_string());
+    }
+}
+
+/// Loads a `.http` or `.rest` file to run.
+pub fn load(path: &Path) -> Result<TestFile> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    load_text(path, &text)
+}
+
+/// Loads requests from `text`, standing in for what's at `path` (whose
+/// folder is where body files, `.env` and environments are found).
+pub fn load_text(path: &Path, text: &str) -> Result<TestFile> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let file = HttpFile::parse(text);
+    if file.requests.is_empty() {
+        bail!("no requests found in {}", path.display());
+    }
+    let file_vars = resolved_file_vars(&file.vars);
+    let mut tests = Vec::new();
+    for request in &file.requests {
+        let case = to_test(request, dir, &file_vars)
+            .with_context(|| format!("in the request on line {}", request.line))?;
+        tests.push(case);
+    }
+    let mut notes = Vec::new();
+    link_references(&file, &mut tests, &mut notes);
+    for case in &tests {
+        for note in &case.notes {
+            notes.push(format!("{}: {note}", case.name));
+        }
+    }
+
+    let mut vars = match nearest(dir, ".env") {
+        Some(path) => crate::bruno::dot_env(&path)?,
+        None => Vars::new(),
+    };
+    let (shared, env) = environments(dir, &vars, &mut notes)?;
+    vars.extend(shared);
+    let mut out = TestFile::from_parts(vars, env, tests)?;
+    out.notes = notes;
+    Ok(out)
+}
+
+/// `{{login.response.body.$.token}}`: the request named `login` saves that
+/// value for the requests after it.
+fn link_references(file: &HttpFile, tests: &mut [TestCase], notes: &mut Vec<String>) {
+    let mut wanted = Vec::new();
+    for case in tests.iter() {
+        let mut texts: Vec<&str> = vec![&case.url];
+        texts.extend(case.headers.values().map(String::as_str));
+        texts.extend(case.body.as_deref());
+        for text in texts {
+            for name in vars::placeholders(text) {
+                if let Some((request, rest)) = vars::response_reference(name) {
+                    wanted.push((name.to_string(), request.to_string(), rest.to_string()));
+                }
+            }
+        }
+    }
+    for (full, request, rest) in wanted {
+        let Some(at) = file
+            .requests
+            .iter()
+            .position(|r| r.name.as_deref() == Some(request.as_str()))
+        else {
+            continue; // "not set", when it's checked
+        };
+        match Expr::parse_reference(&rest) {
+            Some(expr) => {
+                tests[at].save_from.insert(full, expr);
+            }
+            None => {
+                let note = format!(
+                    "{{{{{full}}}}} can't be read yet (Hermetic reads response.body.$.path with \
+                     JSONPath keys and indexes, response.body.* and response.headers.Name)"
+                );
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+        }
+    }
+}
+
+/// Environments: `http-client.env.json` with `http-client.private.env.json`
+/// (JetBrains), and `rest-client.environmentVariables` in
+/// `.vscode/settings.json` (REST Client), the nearest of each in this folder
+/// or one above it. Gives the shared variables (`$shared`) and the rest.
+fn environments(
+    dir: &Path,
+    dot_env: &Vars,
+    notes: &mut Vec<String>,
+) -> Result<(Vars, BTreeMap<String, Vars>)> {
+    let mut found: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
+    let mut add = |all: &serde_json::Map<String, Value>| {
+        for (env, values) in all {
+            if let Value::Object(values) = values {
+                found.entry(env.clone()).or_default().extend(values.clone());
+            }
+        }
+    };
+    for name in ["http-client.env.json", "http-client.private.env.json"] {
+        if let Some(path) = nearest(dir, name) {
+            let text = std::fs::read_to_string(&path)?;
+            let value: Value = serde_json::from_str(&strip_jsonc(&text))
+                .with_context(|| format!("could not read {}", path.display()))?;
+            if let Value::Object(all) = value {
+                add(&all);
+            }
+        }
+    }
+    if let Some(path) = nearest(dir, ".vscode/settings.json") {
+        let text = std::fs::read_to_string(&path)?;
+        let value: Value = serde_json::from_str(&strip_jsonc(&text))
+            .with_context(|| format!("could not read {}", path.display()))?;
+        if let Some(Value::Object(all)) = value.get("rest-client.environmentVariables") {
+            add(all);
+        }
+    }
+
+    let as_vars = |values: &serde_json::Map<String, Value>| -> Vars {
+        values
+            .iter()
+            // Settings like JetBrains' SSLConfiguration aren't variables.
+            .filter(|(_, v)| !v.is_object() && !v.is_array())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    let shared = found
+        .remove("$shared")
+        .map(|v| as_vars(&v))
+        .unwrap_or_default();
+    let mut envs = BTreeMap::new();
+    for (name, values) in &found {
+        let mut vars = as_vars(values);
+        for value in vars.values_mut() {
+            *value = env_value(value, name, &shared, dot_env, notes);
+        }
+        envs.insert(name.clone(), vars);
+    }
+    let shared: Vars = shared
+        .iter()
+        .map(|(k, v)| (k.clone(), env_value(v, "$shared", &shared, dot_env, notes)))
+        .collect();
+    Ok((shared, envs))
+}
+
+/// An environment's value with `{{$shared name}}`, `{{$processEnv X}}` and
+/// `{{$dotenv X}}` filled in once, when the file is loaded.
+fn env_value(
+    value: &Value,
+    env: &str,
+    shared: &Vars,
+    dot_env: &Vars,
+    notes: &mut Vec<String>,
+) -> Value {
+    let Some(text) = value.as_str().filter(|t| t.contains("{{")) else {
+        return value.clone();
+    };
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(len) = after.find("}}") else { break };
+        let inner = after[..len].trim();
+        out.push_str(&rest[..start]);
+        let filled = if let Some(name) = inner.strip_prefix("$shared ") {
+            shared
+                .get(name.trim())
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+        } else if inner.starts_with("$processEnv") || inner.starts_with("$dotenv") {
+            match crate::dynamic::value(inner, dot_env) {
+                Some(Ok(v)) => v.as_str().map(str::to_string),
+                Some(Err(e)) => {
+                    notes.push(format!("in the {env} environment: {e:#}"));
+                    None
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        match filled {
+            Some(text) => out.push_str(&text),
+            None => out.push_str(&rest[start..start + 2 + len + 2]),
+        }
+        rest = &after[len + 2..];
+    }
+    out.push_str(rest);
+    Value::from(out)
+}
+
+/// The file at `name` in `dir` or the nearest folder above it, stopping at
+/// the top of a git repository.
+fn nearest(dir: &Path, name: &str) -> Option<PathBuf> {
+    let start = dir.canonicalize().ok()?;
+    for folder in start.ancestors() {
+        let path = folder.join(name);
+        if path.is_file() {
+            return Some(path);
+        }
+        if folder.join(".git").exists() {
+            break;
+        }
+    }
+    None
+}
+
+/// JSON with comments and trailing commas (as VS Code's settings are) as
+/// plain JSON.
+fn strip_jsonc(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            out.push(c);
+            i += 1;
+            while i < chars.len() {
+                out.push(chars[i]);
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    out.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                if chars[i - 1] == '"' {
+                    break;
+                }
+            }
+        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+        } else if c == ',' {
+            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace());
+            if !matches!(next, Some('}' | ']')) {
+                out.push(c);
+            }
+            i += 1;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r#"@base = {{host}}/api
+@user = ada lovelace
+@accept = Accept: text/html
+
+### Log in
+# @name login
+# @assert res.status eq 200
+POST {{base}}/login HTTP/1.1
+Content-Type: application/json
+# a comment in the headers
+Content-Length: 99
+
+{
+  "user": "{{user}}"
+}
+
+> {% client.global.set("auth", response.body.token);
+  client.log("ok"); %}
+
+###
+GET {{base}}/search
+    ?q={{%user}}
+    &page=2
+Authorization: Bearer {{login.response.body.$.token}}
+Accept: text/plain
+{{accept}}
+
+### Upload
+POST /upload
+Host: example.com:8443
+Content-Type: application/x-www-form-urlencoded
+
+a=1
+&b=2
+"#;
+
+    #[test]
+    fn reads_requests() {
+        let file = HttpFile::parse(FILE);
+        assert_eq!(
+            file.vars[..2],
+            [
+                ("base".into(), "{{host}}/api".into()),
+                ("user".into(), "ada lovelace".into())
+            ]
+        );
+        assert_eq!(file.requests.len(), 3);
+        let login = &file.requests[0];
+        assert_eq!(login.name.as_deref(), Some("login"));
+        assert_eq!(login.title, "Log in");
+        assert_eq!(login.method, "POST");
+        assert_eq!(login.url, "{{base}}/login");
+        assert_eq!(login.line, 8);
+        assert_eq!(login.headers.len(), 2);
+        assert_eq!(login.body, vec!["{", "  \"user\": \"{{user}}\"", "}"]);
+        assert_eq!(login.extras.len(), 1);
+        assert!(login.extras[0].ends_with("%}"));
+        let search = &file.requests[1];
+        assert_eq!(search.url, "{{base}}/search?q={{%user}}&page=2");
+        assert_eq!(search.display_name(), "GET {{base}}/search");
+        assert_eq!(file.requests[2].display_name(), "Upload");
+    }
+
+    #[test]
+    fn makes_tests() {
+        let dir = std::env::temp_dir();
+        let file = load_text(&dir.join("x.http"), FILE).unwrap();
+        let [login, search, upload] = &file.tests[..] else {
+            panic!()
+        };
+        assert_eq!(login.name, "login");
+        assert_eq!(login.url, "{{host}}/api/login");
+        assert_eq!(
+            login.body.as_deref(),
+            Some("{\n  \"user\": \"ada lovelace\"\n}")
+        );
+        assert!(!login.headers.contains_key("Content-Length"));
+        assert_eq!(login.asserts.len(), 1);
+        assert!(login.save_from.contains_key("login.response.body.$.token"));
+        assert_eq!(search.url, "{{host}}/api/search?q=ada%20lovelace&page=2");
+        assert_eq!(search.headers["Accept"], "text/plain,text/html");
+        assert_eq!(upload.url, "https://example.com:8443/upload");
+        assert_eq!(upload.body.as_deref(), Some("a=1&b=2"));
+        assert!(
+            file.notes.iter().any(|n| n.contains("v0.4")),
+            "{:?}",
+            file.notes
+        );
+    }
+
+    #[test]
+    fn graphql_and_curl() {
+        let text = "POST https://api.test/graphql\nX-Request-Type: GraphQL\nContent-Type: application/json\n\nquery Users($n: Int) {\n  users(first: $n) { id }\n}\n\n{\"n\": {{count}}}\n\n###\ncurl -X PUT 'https://api.test/x?a=1' \\\n  -H 'X-A: b' --data '{\"k\":1}'\n";
+        let file = load_text(Path::new("x.http"), text).unwrap();
+        let body = file.tests[0].body.clone().unwrap();
+        assert!(
+            !file.tests[0]
+                .headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("x-request-type"))
+        );
+        assert_eq!(
+            body,
+            "{\"query\":\"query Users($n: Int) {\\n  users(first: $n) { id }\\n}\",\"operationName\":\"Users\",\"variables\":{\"n\": {{count}}}}"
+        );
+        let curl = &file.tests[1];
+        assert_eq!(curl.method().unwrap(), "PUT");
+        assert_eq!(curl.url, "https://api.test/x?a=1");
+        assert_eq!(curl.headers["X-A"], "b");
+        assert_eq!(curl.body.as_deref(), Some("{\"k\":1}"));
+    }
+
+    #[test]
+    fn a_missing_blank_line_is_explained() {
+        let err = load_text(
+            Path::new("x.http"),
+            "PUT /x\nHost: a.test\n{\n  \"a\": 1\n}\n",
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("put a blank line between the headers and the body"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn plain_request_lines() {
+        assert_eq!(
+            request_line("https://a.test"),
+            ("GET".into(), "https://a.test".into())
+        );
+        assert_eq!(
+            request_line("delete /x HTTP/2"),
+            ("DELETE".into(), "/x".into())
+        );
+        let file = HttpFile::parse("###\n\n###\n# only a comment\n###\nhttps://a.test\n###\n");
+        assert_eq!(file.requests.len(), 1);
+    }
+
+    #[test]
+    fn file_variables_chain_and_escape() {
+        let vars = resolved_file_vars(&[
+            ("a".into(), "{{b}}-x".into()),
+            ("b".into(), "{{c}}".into()),
+            ("c".into(), "1".into()),
+            ("loop".into(), "{{loop}}".into()),
+        ]);
+        assert_eq!(vars["a"], "1-x");
+        assert_eq!(vars["loop"], "{{loop}}");
+        assert_eq!(unescape(r"a\nb\\c"), "a\nb\\c");
+    }
+
+    #[test]
+    fn environments_from_both_tools() {
+        let dir = std::env::temp_dir().join(format!("hermetic-http-env-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".vscode")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(
+            dir.join("http-client.env.json"),
+            r#"{"dev": {"host": "http://localhost:1", "port": 1, "SSLConfiguration": {}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("http-client.private.env.json"),
+            r#"{"dev": {"token": "t"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".vscode/settings.json"),
+            "{\n  // REST Client\n  \"rest-client.environmentVariables\": {\n    \"$shared\": {\"v\": \"1\",},\n    \"prod\": {\"host\": \"https://{{$shared v}}.test\", \"key\": \"{{$dotenv KEY}}\"},\n  },\n}",
+        )
+        .unwrap();
+        std::fs::write(dir.join(".env"), "KEY=secret\n").unwrap();
+        std::fs::create_dir_all(dir.join("api")).unwrap();
+        let file = load_text(&dir.join("api/x.http"), "GET {{host}}/\n").unwrap();
+        assert_eq!(file.vars["v"], "1");
+        assert_eq!(file.env["dev"]["host"], "http://localhost:1");
+        assert_eq!(file.env["dev"]["token"], "t");
+        assert!(!file.env["dev"].contains_key("SSLConfiguration"));
+        assert_eq!(file.env["prod"]["host"], "https://1.test");
+        assert_eq!(file.env["prod"]["key"], "secret");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `.http` files from other projects (HTTP_CORPUS, a folder of them):
+    /// each one reads, and loads unless it needs a file that isn't there.
+    #[test]
+    fn corpus_loads() {
+        let Ok(dir) = std::env::var("HTTP_CORPUS") else {
+            return;
+        };
+        let (mut loaded, mut requests, mut total) = (0, 0, 0);
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            total += 1;
+            let parsed = HttpFile::parse(&text);
+            match load_text(&path, &text) {
+                Ok(file) => {
+                    loaded += 1;
+                    requests += file.tests.len();
+                    assert_eq!(file.tests.len(), parsed.requests.len());
+                }
+                Err(e) => eprintln!("{}: {e:#}", path.display()),
+            }
+        }
+        eprintln!("{loaded} of {total} files load, {requests} requests");
+    }
+
+    #[test]
+    fn jsonc() {
+        let text = "{\"a\": \"x // not a comment\", /* c */ \"b\": [1,2,],}";
+        let v: Value = serde_json::from_str(&strip_jsonc(text)).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"a": "x // not a comment", "b": [1, 2]})
+        );
+    }
+}

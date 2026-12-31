@@ -1,0 +1,117 @@
+# `.http` files
+
+Hermetic runs the `.http` (and `.rest`) files that VS Code's
+[REST Client](https://github.com/Huachao/vscode-restclient), JetBrains IDEs
+and Visual Studio send requests from. There's no import: the file stays
+the one your editor uses.
+
+```sh
+hermetic test api.http --env local
+```
+
+Each request in the file is sent in order. A request passes when a
+response comes back and its checks (below) pass.
+
+```http
+@base = {{host}}/api
+
+### Log in
+# @name login
+# @assert res.status eq 200
+POST {{base}}/login
+Content-Type: application/json
+
+{"user": "ada", "password": "{{$dotenv PASSWORD}}"}
+
+### Who am I
+# @assert res.body.name eq ada
+GET {{base}}/me
+Authorization: Bearer {{login.response.body.$.token}}
+```
+
+## What's read
+
+- **Requests**, separated by lines starting `###`: the method (GET if
+  there's none), the URL, headers, a blank line and the body. `HTTP/1.1`
+  at the end of the request line is dropped, query lines starting `?` or
+  `&` (or indented) are added to the URL, and a path with a `Host` header
+  becomes a full URL.
+- **Names**: `# @name login`, else the text after `###` (as JetBrains
+  shows it), else the method and URL.
+- **Comments**: lines starting `#` or `//`, anywhere in a request.
+- **Bodies** as written, or from a file: `< ./body.json` (relative to the
+  `.http` file). Form bodies (`application/x-www-form-urlencoded`) can be
+  split over lines starting `&`. GraphQL requests (`X-Request-Type:
+  GraphQL`) send the query and, after a blank line, its variables.
+- **`curl` commands** instead of a request line.
+- **File variables**: `@name = value` lines, used as `{{name}}`, or
+  `{{%name}}` for the value URL-encoded. A value may use other variables,
+  and may be a whole header line.
+- **Request chaining**: `{{login.response.body.$.token}}` is the `token`
+  in the response of the request named `login` (JSONPath with keys and
+  indexes, like `$.items[0].id`); `{{login.response.body.*}}` is the whole
+  body and `{{login.response.headers.Location}}` a header. The named
+  request has to come first in the file. If it fails, the requests that
+  need its values are skipped.
+- **Generated values**, new each time they're used:
+
+  | Write | For |
+  | --- | --- |
+  | `{{$guid}}`, `{{$uuid}}`, `{{$random.uuid}}` | a random UUID |
+  | `{{$timestamp}}`, `{{$timestamp -1 d}}` | Unix time in seconds, now or moved by an offset (`y Q M w d h m s ms`) |
+  | `{{$isoTimestamp}}` | now, like `2027-01-01T09:30:00.000Z` |
+  | `{{$datetime iso8601}}`, `{{$datetime rfc1123}}`, `{{$datetime "YYYY-MM-DD" 1 d}}` | now in a format (Day.js tokens), with an optional offset; in UTC |
+  | `{{$randomInt 1 100}}`, `{{$random.integer(1, 100)}}`, `{{$randomInt}}` | a whole number from the first up to (not including) the second; 0 to 1000 if none are given |
+  | `{{$processEnv NAME}}`, `{{$processEnv %NAME}}` | an environment variable (URL-encoded with `%`), empty if it's not set |
+  | `{{$dotenv NAME}}` | a value from the `.env` file in the folder (or the nearest folder above) |
+
+## Environments
+
+`--env NAME` picks an environment from either tool's files, the nearest
+one in the `.http` file's folder or a folder above it (up to the top of
+the git repository):
+
+- `http-client.env.json` and `http-client.private.env.json` (JetBrains,
+  Visual Studio). Keep secrets in the private one and out of git.
+- `rest-client.environmentVariables` in `.vscode/settings.json` (REST
+  Client). Its `$shared` values are used in every environment and with
+  none, and an environment's values may use `{{$shared name}}`,
+  `{{$processEnv NAME}}` and `{{$dotenv NAME}}`.
+
+File variables win over environment values, as in REST Client.
+
+## Checks
+
+The `.http` format has no checks of its own (JetBrains writes them in
+JavaScript, which waits for scripts in v0.4). Hermetic reads Bruno's
+assertions from comments above the request line, which the other tools
+skip:
+
+```http
+# @assert res.status eq 201
+# @assert res.body.id isNumber
+# @assert res.headers.content-type contains json
+POST {{base}}/users
+```
+
+Each is an expression, an operator and (for most operators) a value. See
+the operators in [docs/bruno.md](bruno.md).
+
+## In the desktop app
+
+The **Tests** screen adds `.http` files with **Add** and runs them like
+`.toml` test files. Editing them in the app, request by request on the
+**Collections** screen, comes next.
+
+## Not yet
+
+- JetBrains response handler scripts (`> {% ... %}` and `> script.js`):
+  Hermetic says which requests have one, and sends the requests without
+  running them. Scripts come in v0.4.
+- `# @prompt`: give the value with `--var name=value` instead.
+- `# @no-redirect`: redirects are still followed.
+- Binary files in bodies (like images in a multipart upload).
+- Reading values from the request itself (`{{login.request.body...}}`),
+  XPath, and JSONPath filters like `$..id` or `[?(@.x)]`.
+- `{{$localDatetime}}`, and the Azure AD and OIDC token variables.
+- REST Client's `rest-client.defaultHeaders` setting.

@@ -241,6 +241,8 @@ impl TestFile {
     pub fn load_any(path: &Path) -> Result<Self> {
         if crate::bruno::is_bruno_path(path) {
             crate::bruno::load(path)
+        } else if crate::http_file::is_http(path) {
+            crate::http_file::load(path)
         } else {
             Self::load(path)
         }
@@ -344,9 +346,24 @@ impl TestFile {
                             case.url
                         );
                     }
+                    let in_envs: Vec<&str> = self
+                        .env
+                        .iter()
+                        .filter(|(_, vars)| vars.contains_key(&name))
+                        .map(|(env, _)| env.as_str())
+                        .collect();
+                    if let Some(first) = in_envs.first() {
+                        bail!(
+                            "test {:?} uses {{{{{name}}}}}, which is set in the {} \
+                             environment{}: pick one with --env {first}",
+                            case.name,
+                            in_envs.join(", "),
+                            if in_envs.len() > 1 { "s" } else { "" }
+                        );
+                    }
                     bail!(
-                        "test {:?} uses {{{{{name}}}}}, which is not set by [vars], \
-                         --var or the save of an earlier test",
+                        "test {:?} uses {{{{{name}}}}}, which is not set by the file's \
+                         variables, --var or the save of an earlier test",
                         case.name
                     );
                 }

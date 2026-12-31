@@ -60,6 +60,12 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       the CLI and the app: saving rewrites only what changed and writes YAML
       the way Bruno does (all 575 of Bruno's e2e YAML fixtures read back the
       same; every request in them saves and reads back as saved)
+- [x] **REST Client `.http` files** run from the command line and the app's
+      Tests screen (VS Code REST Client, JetBrains and Visual Studio
+      flavours): file variables, generated values like `{{$guid}}`,
+      environments from either tool, request chaining, `curl` requests,
+      GraphQL, and `# @assert` checks. See [docs/http.md](docs/http.md).
+      Editing them in the app comes next
 - [ ] **Collection formats, all native and equal**: Bruno `.bru` files,
       OpenCollection YAML, Hermetic `.toml`, and REST Client `.http` files,
       each read and written, so a Bruno or REST Client repo opens in

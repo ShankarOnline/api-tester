@@ -66,7 +66,7 @@
     const picked = await open({
       multiple: true,
       title: "Add test files",
-      filters: [{ name: "Test files", extensions: ["toml"] }],
+      filters: [{ name: "Test files (.toml, .http)", extensions: ["toml", "http", "rest"] }],
     });
     if (!picked) return;
     for (const path of picked) await load(path);
@@ -217,7 +217,9 @@
           <h2>{selected.name}</h2>
           <div class="actions">
             <button type="button" onclick={() => remove(selected.path)} title="Take it off this list (the file stays)">Remove</button>
+            {#if selected.path.endsWith(".toml")}
             <button type="button" onclick={() => (editing = selected.path)} disabled={selected.running}>Edit</button>
+          {/if}
             <button type="button" class="primary" onclick={() => run(selected.path)} disabled={selected.running}>
               {selected.running ? "Running…" : "Run"}
             </button>
@@ -266,7 +268,7 @@
     {:else}
       <div class="empty">
         <h2>Run your test files</h2>
-        <p>Add the <code>.toml</code> test files you run with <code>hermetic test</code>, or start a new one. Each test's result shows up here as soon as it finishes, with what went wrong when one fails.</p>
+        <p>Add the <code>.toml</code> test files (or REST Client <code>.http</code> files) you run with <code>hermetic test</code>, or start a new one. Each test's result shows up here as soon as it finishes, with what went wrong when one fails.</p>
         <p>Open a file with <strong>Edit</strong> to build its requests: method, URL, parameters, headers, body and checks, with environments for each base URL. Send a request to see its response, or paste a curl command to start from.</p>
       </div>
     {/if}

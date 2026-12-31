@@ -42,6 +42,49 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## REST Client
+
+<https://github.com/Huachao/vscode-restclient>, read at commit `0773d56`.
+`src/http_file.rs` follows its `.http` parser (`src/utils/selector.ts`,
+`httpRequestParser.ts`, `requestParserUtil.ts`, `common/constants.ts`):
+how requests, metadata comments, file variables, query lines, bodies, form
+and GraphQL bodies are read. `src/dynamic.rs` follows its system variables
+(`httpVariableProviders/systemVariableProvider.ts`), and request variables
+follow `requestVariableCacheValueProcessor.ts`.
+
+```text
+MIT License
+
+Copyright (c) 2016 - present Huachao Mao
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## HTTP Request in Editor Specification
+
+<https://github.com/JetBrains/http-request-in-editor-spec>, by JetBrains,
+licensed under [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/).
+`src/http_file.rs` reads `.http` files as this specification describes
+them: request separators and their text, request lines with optional
+method and version, indented query lines, input file references, response
+handlers and response references. No text from it is copied into Hermetic.
+
 ## yaml
 
 <https://github.com/eemeli/yaml>: `src/yaml_out.rs` follows how this

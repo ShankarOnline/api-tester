@@ -511,7 +511,7 @@ fn environments(dir: &Path) -> Result<BTreeMap<String, Vars>> {
 }
 
 /// A `.env` file's `NAME=value` lines, as `process.env.NAME` variables.
-fn dot_env(path: &Path) -> Result<Vars> {
+pub(crate) fn dot_env(path: &Path) -> Result<Vars> {
     let mut vars = Vars::new();
     if !path.is_file() {
         return Ok(vars);

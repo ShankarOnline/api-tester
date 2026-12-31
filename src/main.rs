@@ -79,14 +79,15 @@ struct CatchArgs {
 
 #[derive(Args)]
 struct TestArgs {
-    /// Test files (.toml), Bruno requests (.bru), or folders of a Bruno
-    /// collection to run.
+    /// Test files (.toml), REST Client files (.http, .rest), Bruno requests
+    /// (.bru, .yml), or folders of a Bruno collection to run.
     #[arg(required = true)]
     files: Vec<PathBuf>,
 
-    /// Run in this environment: its [env.NAME] table (or, in a Bruno
-    /// collection, environments/NAME.bru) replaces values in [vars]
-    /// (base_url, for one).
+    /// Run in this environment: its [env.NAME] table (in a Bruno
+    /// collection, environments/NAME.bru; for .http files, the environment
+    /// in http-client.env.json or VS Code's settings) replaces values in
+    /// [vars] (base_url, for one).
     #[arg(long, value_name = "NAME")]
     env: Option<String>,
 
