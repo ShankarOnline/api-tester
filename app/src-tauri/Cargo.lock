@@ -1444,6 +1444,7 @@ dependencies = [
  "clap",
  "hex",
  "hmac",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

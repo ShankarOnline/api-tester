@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use crate::assert::Expr;
 use crate::catcher::{self, Captured};
 use crate::check::{Response, check};
 use crate::signature;
@@ -48,9 +49,13 @@ pub enum Outcome {
         ms: u64,
         failures: Vec<String>,
     },
-    /// Not run: it needs a variable that an earlier test failed to save.
+    /// Not run: it needs a variable that an earlier test failed to save,
+    /// or (in a Bruno collection) one that nothing sets.
     Skipped {
         needs: String,
+        /// Why, when it isn't an earlier test that failed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
 }
 
@@ -67,7 +72,7 @@ pub async fn run_files(
     let files = paths
         .iter()
         .map(|path| {
-            let file = TestFile::load(path)?;
+            let file = TestFile::load_any(path)?;
             let overrides = file
                 .overrides(env, cli_vars)
                 .and_then(|vars| file.check_variables(&vars).map(|()| vars))
@@ -87,6 +92,9 @@ pub async fn run_files(
 
     for (path, file, overrides) in &files {
         writeln!(out, "{}", path.display())?;
+        for note in &file.notes {
+            writeln!(out, "  ! {note}")?;
+        }
         let tally = run_file(&client, file, overrides, &mut out).await?;
         total.passed += tally.passed;
         total.failed += tally.failed;
@@ -124,10 +132,11 @@ fn print_result(out: &mut impl Write, result: &TestResult) -> Result<()> {
                 writeln!(out, "      {failure}")?;
             }
         }
-        Outcome::Skipped { needs } => writeln!(
+        Outcome::Skipped { needs, why: None } => writeln!(
             out,
             "  - {name} (skipped: needs {{{{{needs}}}}} from a test that did not pass)"
         )?,
+        Outcome::Skipped { why: Some(why), .. } => writeln!(out, "  - {name} (skipped: {why})")?,
     }
     Ok(())
 }
@@ -166,16 +175,27 @@ pub async fn run_file_with(
 
     for (index, case) in file.tests.iter().enumerate() {
         let needs = case.variables_used();
-        if let Some(name) = needs.iter().find(|name| unavailable.contains(*name)) {
+        let skip = match needs.iter().find(|name| unavailable.contains(*name)) {
+            Some(name) => Some((name, None)),
+            // A Bruno request may use a variable that only a script sets.
+            None if file.bruno => needs.iter().find(|name| !crate::vars::is_set(name, &vars)).map(|name| {
+                (name, Some(format!(
+                    "needs {{{{{name}}}}}, which nothing sets: set it with --var, or a script may set it once scripts run (v0.4)"
+                )))
+            }),
+            None => None,
+        };
+        if let Some((name, why)) = skip {
             tally.skipped += 1;
             on_result(&TestResult {
                 index,
                 name: case.name.clone(),
                 outcome: Outcome::Skipped {
                     needs: name.to_string(),
+                    why,
                 },
             })?;
-            unavailable.extend(case.save.keys().cloned());
+            unavailable.extend(case.saves().cloned());
             continue;
         }
 
@@ -194,7 +214,7 @@ pub async fn run_file_with(
             Outcome::Passed { ms }
         } else {
             tally.failed += 1;
-            unavailable.extend(case.save.keys().cloned());
+            unavailable.extend(case.saves().cloned());
             Outcome::Failed { ms, failures }
         };
         on_result(&TestResult {
@@ -222,7 +242,7 @@ async fn run_case(
         .await
         // Could not get a response at all (DNS, refused, timeout...).
         .map_err(|e| vec![format!("{e:#}")])?;
-    let mut failures = check(&case.expect, &response);
+    let mut failures = checks(&case, &response);
     if let Some(webhook) = &case.webhook {
         match catcher {
             Some(c) => failures.extend(wait_for_webhook(&mut c.requests, webhook).await),
@@ -232,7 +252,15 @@ async fn run_case(
     if !failures.is_empty() {
         return Err(failures);
     }
-    save(&case.save, &response).map_err(|failure| vec![failure])
+    save(&case, &response).map_err(|failure| vec![failure])
+}
+
+/// Every check on a response: the `[test.expect]` ones, then Bruno's
+/// assertions.
+fn checks(case: &TestCase, response: &Response) -> Vec<String> {
+    let mut failures = check(&case.expect, response);
+    failures.extend(case.asserts.iter().filter_map(|a| a.check(response).err()));
+    failures
 }
 
 /// Waits for the webhook a test expects, then checks it. Others that arrive
@@ -297,19 +325,42 @@ async fn wait_for_webhook(
     }
 }
 
-/// Picks the `save` values out of a JSON response body.
-fn save(save: &BTreeMap<String, String>, response: &Response) -> Result<Vars, String> {
-    if save.is_empty() {
-        return Ok(Vars::new());
+/// Picks the values a test saves out of its response: `save` (JSON
+/// Pointers into the body) and `save_from` (Bruno expressions).
+fn save(case: &TestCase, response: &Response) -> Result<Vars, String> {
+    let mut saved = Vars::new();
+    if !case.save.is_empty() {
+        let body: Value = serde_json::from_str(&response.body)
+            .map_err(|e| format!("save: body is not valid JSON ({e})"))?;
+        for (name, pointer) in &case.save {
+            match body.pointer(pointer) {
+                Some(value) => saved.insert(name.clone(), value.clone()),
+                None => return Err(format!("save {name}: {pointer} not found in response")),
+            };
+        }
     }
-    let body: Value = serde_json::from_str(&response.body)
-        .map_err(|e| format!("save: body is not valid JSON ({e})"))?;
-    save.iter()
-        .map(|(name, pointer)| match body.pointer(pointer) {
-            Some(value) => Ok((name.clone(), value.clone())),
-            None => Err(format!("save {name}: {pointer} not found in response")),
-        })
-        .collect()
+    for (name, expr) in &case.save_from {
+        match expr.eval(response) {
+            Some(value) => saved.insert(name.clone(), value),
+            None => {
+                return Err(format!(
+                    "save {name}: {} not found in response",
+                    describe(expr)
+                ));
+            }
+        };
+    }
+    Ok(saved)
+}
+
+/// An expression in words, for messages.
+fn describe(expr: &Expr) -> String {
+    match expr {
+        Expr::Status => "res.status".to_string(),
+        Expr::Header(name) => format!("res.headers[{name:?}]"),
+        Expr::Body(keys) if keys.is_empty() => "res.body".to_string(),
+        Expr::Body(keys) => format!("res.body.{}", keys.join(".")),
+    }
 }
 
 /// A request ready to go: exactly what will be sent.
@@ -340,6 +391,15 @@ pub fn prepare(case: &TestCase) -> Result<Prepared> {
     };
     let body: Option<Vec<u8>> = match (&case.replayed, &case.body, &case.json) {
         (Some(fixture), _, _) => Some(fixture.body_bytes()?),
+        (None, None, None) if !case.form.is_empty() => {
+            headers.insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("application/x-www-form-urlencoded"),
+            );
+            let mut form = url::form_urlencoded::Serializer::new(String::new());
+            form.extend_pairs(&case.form);
+            Some(form.finish().into_bytes())
+        }
         (None, Some(text), _) => Some(text.clone().into_bytes()),
         (None, None, Some(json)) => {
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -352,6 +412,14 @@ pub fn prepare(case: &TestCase) -> Result<Prepared> {
     // signature over whatever was recorded.
     for (name, value) in &case.headers {
         headers.insert(HeaderName::try_from(name)?, HeaderValue::try_from(value)?);
+    }
+    if let Some((user, password)) = &case.basic_auth {
+        use base64::Engine;
+        let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            HeaderValue::try_from(format!("Basic {token}"))?,
+        );
     }
     if let Some(sign) = &case.sign {
         let bytes = body.as_deref().unwrap_or_default();
@@ -424,8 +492,8 @@ pub async fn send_one(client: &Client, case: &TestCase, vars: &Vars) -> Result<E
     let response = send(client, prepared).await?;
     let ms = started.elapsed().as_millis() as u64;
 
-    let mut failures = check(&case.expect, &response);
-    let saved = match save(&case.save, &response) {
+    let mut failures = checks(&case, &response);
+    let saved = match save(&case, &response) {
         Ok(saved) => saved.into_iter().collect(),
         Err(failure) => {
             failures.push(failure);
@@ -502,6 +570,100 @@ mod tests {
             }
         });
         format!("http://{addr}")
+    }
+
+    /// Answers with what it was sent: method, path, the Authorization
+    /// header and the body.
+    async fn serve_echo() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut data = Vec::new();
+                let mut buf = [0u8; 4096];
+                // Read the head, then as much body as Content-Length says.
+                let (head, body) = loop {
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    data.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&data).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if body.len() >= len || n == 0 {
+                            break (head.to_string(), body.to_string());
+                        }
+                    } else if n == 0 {
+                        break (text, String::new());
+                    }
+                };
+                let mut words = head.split_whitespace();
+                let method = words.next().unwrap_or_default();
+                let path = words.next().unwrap_or_default();
+                let auth = head
+                    .lines()
+                    .find_map(|l| {
+                        l.split_once(':')
+                            .filter(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+                            .map(|(_, v)| v.trim().to_string())
+                    })
+                    .unwrap_or_default();
+                let reply_body = serde_json::json!({
+                    "id": 7, "method": method, "path": path, "auth": auth, "body": body
+                })
+                .to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                    reply_body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+                while matches!(socket.read(&mut buf).await, Ok(n) if n > 0) {}
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn runs_a_bruno_collection() {
+        let url = serve_echo().await;
+        let dir = std::env::temp_dir().join(format!("hermetic-bruno-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = [
+            ("bruno.json", r#"{ "version": "1", "name": "run", "type": "collection" }"#.to_string()),
+            (".env", "TOKEN=s3cret\n".to_string()),
+            ("collection.bru", "auth {\n  mode: bearer\n}\n\nauth:bearer {\n  token: {{process.env.TOKEN}}\n}\n".to_string()),
+            ("environments/local.bru", format!("vars {{\n  host: {url}\n}}\n")),
+            ("1 Create.bru", "meta {\n  name: Create\n  seq: 1\n}\n\npost {\n  url: {{host}}/users\n  body: json\n  auth: inherit\n}\n\nbody:json {\n  {\"n\": 1}\n}\n\nvars:post-response {\n  user_id: res.body.id\n}\n\nassert {\n  res.status: eq 200\n  res.body.method: eq POST\n  res.body.auth: eq \"Bearer s3cret\"\n  res.body.body: eq '{\"n\": 1}'\n}\n".to_string()),
+            ("2 Get.bru", "meta {\n  name: Get\n  seq: 2\n}\n\nget {\n  url: {{host}}/users/:id?x=1\n  body: none\n  auth: none\n}\n\nparams:path {\n  id: {{user_id}}\n}\n\nassert {\n  res.body.path: eq /users/7?x=1\n  res.body.auth: isEmpty\n}\n".to_string()),
+            ("3 Form.bru", "meta {\n  name: Form\n  seq: 3\n}\n\npost {\n  url: {{host}}/login\n  body: formUrlEncoded\n  auth: basic\n}\n\nauth:basic {\n  username: ada\n  password: {{process.env.TOKEN}}\n}\n\nbody:form-urlencoded {\n  a: 1\n  b: x y\n}\n\nassert {\n  res.body.body: eq a=1&b=x+y\n  res.body.auth: eq \"Basic YWRhOnMzY3JldA==\"\n}\n".to_string()),
+            ("4 Wrong.bru", "meta {\n  name: Wrong\n  seq: 4\n}\n\nget {\n  url: {{host}}/x\n}\n\nassert {\n  res.status: eq 201\n}\n".to_string()),
+        ];
+        for (path, text) in &files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let file = TestFile::load_any(&dir).unwrap();
+        let overrides = file.overrides(Some("local"), &Vars::new()).unwrap();
+        file.check_variables(&overrides).unwrap();
+        let mut out = Vec::new();
+        let tally = run_file(&Client::new(), &file, &overrides, &mut out)
+            .await
+            .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((tally.passed, tally.failed), (3, 1), "{out}");
+        assert!(
+            out.contains("res.status: expected eq 201, got 200"),
+            "{out}"
+        );
     }
 
     /// Answers with the path it was asked for, plus an id.
@@ -654,7 +816,8 @@ mod tests {
         assert_eq!(
             results[2].outcome,
             Outcome::Skipped {
-                needs: "other".into()
+                needs: "other".into(),
+                why: None
             }
         );
         let json = serde_json::to_value(&results[2]).unwrap();

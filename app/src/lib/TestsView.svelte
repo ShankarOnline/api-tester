@@ -253,7 +253,11 @@
                   {#each r.failures as failure, j (j)}<li>{failure}</li>{/each}
                 </ul>
               {:else if r?.kind === "skipped"}
-                <p class="why">Needs <code>{`{{${r.needs}}}`}</code>, which a test before it did not save.</p>
+                {#if r.why}
+                  <p class="why">Skipped: {r.why}</p>
+                {:else}
+                  <p class="why">Needs <code>{`{{${r.needs}}}`}</code>, which a test before it did not save.</p>
+                {/if}
               {/if}
             </li>
           {/each}

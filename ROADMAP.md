@@ -45,6 +45,12 @@ Bruno ([usebruno/bruno](https://github.com/usebruno/bruno)) is the model for
 Hermetic's beliefs and interface, and its code is the foundation: ported to
 Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-port).
 
+- [x] **Run Bruno collections from the CLI** as they are: `.bru` files read
+      and written losslessly (all 246 files of Bruno's own test collection
+      round-trip exactly), environments, `.env` and `{{process.env.NAME}}`,
+      inherited headers, auth (Basic, Bearer, API key) and variables, JSON,
+      text, XML, form and GraphQL bodies, Bruno's 28 assertion operators in
+      Rust, and post-response variables. See [docs/bruno.md](docs/bruno.md)
 - [ ] **Collection formats, all native and equal**: Bruno `.bru` files,
       OpenCollection YAML, Hermetic `.toml`, and REST Client `.http` files,
       each read and written, so a Bruno or REST Client repo opens in

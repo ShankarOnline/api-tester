@@ -10,6 +10,7 @@ use reqwest::header::{HeaderName, HeaderValue};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::assert::{Assertion, Expr};
 use crate::fixture::Fixture;
 use crate::signature::Signature;
 use crate::vars::{self, Vars};
@@ -30,6 +31,13 @@ pub struct TestFile {
     catcher: Option<CatcherConfig>,
     #[serde(rename = "test", default)]
     pub tests: Vec<TestCase>,
+    /// What can't run yet (in a Bruno collection), told before running.
+    #[serde(skip)]
+    pub notes: Vec<String>,
+    /// Loaded from a Bruno collection, where scripts may set variables: a
+    /// request using one that nothing sets is skipped, not refused.
+    #[serde(skip)]
+    pub bruno: bool,
 }
 
 /// Where the webhook catcher listens. Tests reach it as `{{catcher}}`.
@@ -169,6 +177,28 @@ pub struct TestCase {
     pub webhook: Option<Webhook>,
     /// Sign the request's body (sets the scheme's signature header).
     pub sign: Option<Signature>,
+
+    // The fields below come from Bruno collections (see `bruno.rs`); a
+    // `.toml` file can't set them yet.
+    /// Bruno's assertions, like `res.status: eq 200`.
+    #[serde(skip)]
+    pub asserts: Vec<Assertion>,
+    /// Variables taken from the response by expression, like
+    /// `token: res.body.token` (Bruno's `vars:post-response`).
+    #[serde(skip)]
+    pub save_from: BTreeMap<String, Expr>,
+    /// The folder's and the request's own variables, over the file's.
+    #[serde(skip)]
+    pub vars: Vars,
+    /// A form body, encoded (`name=value&...`) once variables are filled in.
+    #[serde(skip)]
+    pub form: Vec<(String, String)>,
+    /// Basic auth (username, password), encoded once variables are filled in.
+    #[serde(skip)]
+    pub basic_auth: Option<(String, String)>,
+    /// What Hermetic can't do yet for this request, told when it's loaded.
+    #[serde(skip)]
+    pub notes: Vec<String>,
 }
 
 /// What the response should look like. Anything left out is not checked.
@@ -186,6 +216,36 @@ pub struct Expect {
 }
 
 impl TestFile {
+    /// A test file put together in code (from a Bruno collection).
+    pub fn from_parts(
+        vars: Vars,
+        env: BTreeMap<String, Vars>,
+        tests: Vec<TestCase>,
+    ) -> Result<TestFile> {
+        for case in &tests {
+            case.validate()
+                .with_context(|| format!("in {:?}", case.name))?;
+        }
+        Ok(TestFile {
+            vars,
+            env,
+            catcher: None,
+            tests,
+            notes: Vec::new(),
+            bruno: false,
+        })
+    }
+
+    /// Loads a `.toml` test file, or Bruno requests (a `.bru` file, or a
+    /// folder in a Bruno collection).
+    pub fn load_any(path: &Path) -> Result<Self> {
+        if crate::bruno::is_bruno_path(path) {
+            crate::bruno::load(path)
+        } else {
+            Self::load(path)
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("could not read {}", path.display()))?;
@@ -264,9 +324,18 @@ impl TestFile {
         if self.catcher_config().is_some() {
             known.insert(CATCHER_VAR);
         }
+        let known_vars: Vars = self
+            .vars
+            .iter()
+            .chain(cli_vars)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         for case in &self.tests {
             for name in case.variables_used() {
-                if !known.contains(name.as_str()) {
+                if !known.contains(name.as_str())
+                    && !vars::is_set(&name, &known_vars)
+                    && !self.bruno
+                {
                     if name == BASE_URL_VAR && case.url.starts_with('/') {
                         bail!(
                             "test {:?} has the path {:?} as its URL: set base_url in [vars] \
@@ -282,7 +351,7 @@ impl TestFile {
                     );
                 }
             }
-            known.extend(case.save.keys().map(String::as_str));
+            known.extend(case.saves().map(String::as_str));
             // A `secret_env` that is not set fails now, not mid-run.
             let signatures = case
                 .sign
@@ -324,6 +393,36 @@ fn check_name(name: &str) -> Result<()> {
 }
 
 impl TestCase {
+    /// A request with nothing else set.
+    pub fn new(name: impl Into<String>, method: &str, url: impl Into<String>) -> TestCase {
+        TestCase {
+            name: name.into(),
+            method: Some(method.to_uppercase()),
+            url: url.into(),
+            query: BTreeMap::new(),
+            replay: None,
+            replayed: None,
+            headers: BTreeMap::new(),
+            body: None,
+            json: None,
+            expect: Expect::default(),
+            save: BTreeMap::new(),
+            webhook: None,
+            sign: None,
+            asserts: Vec::new(),
+            save_from: BTreeMap::new(),
+            vars: Vars::new(),
+            form: Vec::new(),
+            basic_auth: None,
+            notes: Vec::new(),
+        }
+    }
+
+    /// The names of the variables this test saves for later ones.
+    pub fn saves(&self) -> impl Iterator<Item = &String> {
+        self.save.keys().chain(self.save_from.keys())
+    }
+
     /// The HTTP method; "post" and "POST" both work.
     pub fn method(&self) -> Result<Method> {
         let name = match (&self.method, &self.replayed) {
@@ -409,6 +508,16 @@ impl TestCase {
         if let Some(secret) = self.sign.as_mut().and_then(|s| s.secret.as_mut()) {
             f(Text(secret))?;
         }
+        for assertion in &mut self.asserts {
+            f(Text(&mut assertion.rhs))?;
+        }
+        for (_, value) in &mut self.form {
+            f(Text(value))?;
+        }
+        if let Some((user, password)) = &mut self.basic_auth {
+            f(Text(user))?;
+            f(Text(password))?;
+        }
         Ok(())
     }
 
@@ -425,14 +534,38 @@ impl TestCase {
             }
             Ok(())
         });
+        for value in self.vars.values() {
+            json_strings(value, &mut |text| {
+                names.extend(vars::placeholders(text).into_iter().map(str::to_string))
+            });
+        }
         if self.url.starts_with('/') {
             names.insert(BASE_URL_VAR.to_string());
         }
+        // A variable this test sets itself is not needed from elsewhere,
+        // unless one of its own values uses it.
+        names.retain(|name| !self.vars.contains_key(name));
         names
     }
 
     /// A copy of this test with every placeholder filled in.
     pub fn render(&self, vars: &Vars) -> Result<TestCase> {
+        // The test's own variables go over the others; their values may use
+        // the others, or each other one level deep.
+        let mut merged;
+        let vars = if self.vars.is_empty() {
+            vars
+        } else {
+            merged = vars.clone();
+            merged.extend(self.vars.clone());
+            let own: Vars = self
+                .vars
+                .iter()
+                .map(|(name, value)| Ok((name.clone(), vars::render_json(value, &merged)?)))
+                .collect::<Result<_>>()?;
+            merged.extend(own);
+            &merged
+        };
         let mut case = self.clone();
         case.each_template(&mut |field| {
             match field {

@@ -53,7 +53,7 @@ export type Outcome =
   | { kind: "passed"; ms: number }
   | { kind: "failed"; ms: number; failures: string[] }
   /** Not run: needs a variable an earlier test failed to save. */
-  | { kind: "skipped"; needs: string };
+  | { kind: "skipped"; needs: string; why?: string };
 
 /** A "test-result" event: one test's result, sent as soon as it is known. */
 export interface TestResultEvent {

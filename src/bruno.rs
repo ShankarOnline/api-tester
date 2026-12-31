@@ -1,0 +1,778 @@
+//! Bruno collections, run by Hermetic as they are.
+//!
+//! A Bruno collection is a folder with a `bruno.json`. Each `.bru` file in
+//! it (or in its subfolders) is a request; `collection.bru` and each
+//! folder's `folder.bru` hold headers, auth and variables shared by what's
+//! inside; `environments/*.bru` are the environments; a `.env` file next to
+//! `bruno.json` gives `{{process.env.NAME}}` values.
+//!
+//! Loading turns all of it into an ordinary Hermetic [`TestFile`]: the
+//! runner, the CLI and the app don't need to know it came from Bruno.
+//! What Hermetic can't run yet (scripts, some auth modes, multipart bodies)
+//! is listed in notes rather than silently skipped.
+//!
+//! The layout and rules follow Bruno (<https://github.com/usebruno/bruno>),
+//! Copyright (c) 2022 Anoop M D, Anusree P S and Contributors, MIT License.
+//! See THIRD_PARTY.md.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+
+use crate::assert::{Assertion, Expr};
+use crate::bru::{Block, BruFile, Pair};
+use crate::testfile::{TestCase, TestFile};
+use crate::vars::{PROCESS_ENV, Vars};
+
+/// Ends every note about something that needs scripts, so they can be
+/// counted together.
+const NEEDS_SCRIPTS: &str = "(scripts come in v0.4)";
+
+/// The file that marks a folder as a Bruno collection.
+pub const MARKER: &str = "bruno.json";
+
+/// The Bruno collection `path` is in (a folder holding `bruno.json`), if
+/// any: `path` itself, or a folder above it.
+pub fn find_root(path: &Path) -> Option<PathBuf> {
+    let start = if path.is_dir() { path } else { path.parent()? };
+    start
+        .ancestors()
+        .find(|dir| dir.join(MARKER).is_file())
+        .map(Path::to_path_buf)
+}
+
+/// True if `path` should be run as (part of) a Bruno collection: a `.bru`
+/// file, or a folder inside one.
+pub fn is_bruno_path(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "bru") || (path.is_dir() && find_root(path).is_some())
+}
+
+/// Loads the requests at `path`: a whole collection, one of its folders,
+/// or one `.bru` file. Shared settings come from the collection and the
+/// folders above, whichever part is run.
+pub fn load(path: &Path) -> Result<TestFile> {
+    let root = find_root(path).with_context(|| {
+        format!(
+            "{} is not in a Bruno collection (no {MARKER} in it or a folder above it)",
+            path.display()
+        )
+    })?;
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("could not open {}", path.display()))?;
+    let root = root.canonicalize()?;
+
+    let mut notes = Vec::new();
+    let mut vars = dot_env(&root.join(".env"))?;
+    let mut scope = Scope::default();
+    let collection_bru = root.join("collection.bru");
+    if collection_bru.is_file() {
+        let file = read(&collection_bru)?;
+        vars.extend(typed_vars(file.block("vars:pre-request")));
+        scope = scope.inside(&file, "the collection", &mut notes);
+    }
+    let env = environments(&root.join("environments"))?;
+
+    let mut tests = Vec::new();
+    walk(&root, &root, &path, &scope, &mut tests, &mut notes)?;
+    if tests.is_empty() {
+        bail!("no requests found in {}", path.display());
+    }
+    // One line for all the requests that use JavaScript, not one each.
+    let scripted: Vec<&str> = tests
+        .iter()
+        .filter(|t| t.notes.iter().any(|n| n.ends_with(NEEDS_SCRIPTS)))
+        .map(|t| t.name.as_str())
+        .collect();
+    if !scripted.is_empty() {
+        let examples = scripted
+            .iter()
+            .take(3)
+            .map(|n| format!("{n:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = if scripted.len() > 3 { ", …" } else { "" };
+        notes.push(format!(
+            "{} of {} requests use scripts or JavaScript ({examples}{more}): those parts run once \
+             Hermetic has scripts; the rest of each request runs now {NEEDS_SCRIPTS}",
+            scripted.len(),
+            tests.len()
+        ));
+    }
+    let mut file = TestFile::from_parts(vars, env, tests)?;
+    file.notes = notes;
+    file.bruno = true;
+    Ok(file)
+}
+
+/// What a folder passes down to what's inside it.
+#[derive(Debug, Clone, Default)]
+struct Scope {
+    /// Folder names from the collection down, for test names.
+    path: Vec<String>,
+    headers: Vec<(String, String)>,
+    /// The auth that `auth: inherit` means here.
+    auth: Option<Auth>,
+    /// Folder variables (the collection's are the file's own).
+    vars: Vars,
+}
+
+impl Scope {
+    /// The scope inside a folder (or the collection) with this `.bru` file.
+    fn inside(&self, file: &BruFile, what: &str, notes: &mut Vec<String>) -> Scope {
+        let mut scope = self.clone();
+        for pair in enabled(file.block("headers")) {
+            set_header(&mut scope.headers, &pair.key, &pair.value.text());
+        }
+        match file.block("auth").and_then(|b| b.get("mode")).as_deref() {
+            None | Some("inherit") => {}
+            Some(mode) => scope.auth = Some(Auth::read(mode, file)),
+        }
+        if what != "the collection" {
+            scope
+                .vars
+                .extend(typed_vars(file.block("vars:pre-request")));
+        }
+        note_scripts(file, what, notes);
+        scope
+    }
+}
+
+fn walk(
+    root: &Path,
+    dir: &Path,
+    only: &Path,
+    scope: &Scope,
+    tests: &mut Vec<TestCase>,
+    notes: &mut Vec<String>,
+) -> Result<()> {
+    let mut requests = Vec::new();
+    let mut folders = Vec::new();
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("could not read {}", dir.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    entries.sort();
+    for path in entries {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if path.is_dir() {
+            let skip = name.starts_with('.')
+                || matches!(name, "node_modules" | "environments") && dir == root;
+            if !skip {
+                folders.push(path);
+            }
+        } else if name.ends_with(".bru") && !matches!(name, "folder.bru" | "collection.bru") {
+            requests.push(path);
+        }
+    }
+
+    // Requests by their `seq`, then folders by theirs (or by name).
+    let mut items = Vec::new();
+    for path in requests {
+        // Only the part asked for runs: one file, or a folder's requests.
+        if !(only == root || path.starts_with(only)) {
+            continue;
+        }
+        let file = read(&path)?;
+        let seq = seq_of(&file);
+        items.push((0, seq, path, Some(file)));
+    }
+    for path in folders {
+        // Folders on the way to `only`, or inside it.
+        if !(path.starts_with(only) || only.starts_with(&path)) {
+            continue;
+        }
+        let folder_bru = path.join("folder.bru");
+        let seq = if folder_bru.is_file() {
+            seq_of(&read(&folder_bru)?)
+        } else {
+            f64::MAX
+        };
+        items.push((1, seq, path, None));
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+
+    for (_, _, path, file) in items {
+        match file {
+            Some(file) => {
+                if let Some(case) = request(&path, &file, scope, notes)? {
+                    tests.push(case);
+                }
+            }
+            None => {
+                let folder_bru = path.join("folder.bru");
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let mut inner = if folder_bru.is_file() {
+                    let file = read(&folder_bru)?;
+                    let label = file
+                        .block("meta")
+                        .and_then(|m| m.get("name"))
+                        .unwrap_or_else(|| name.clone());
+                    let mut s = scope.inside(&file, &format!("folder {label:?}"), notes);
+                    s.path.push(label);
+                    s
+                } else {
+                    let mut s = scope.clone();
+                    s.path.push(name);
+                    s
+                };
+                inner.path.retain(|p| !p.is_empty());
+                walk(root, &path, only, &inner, tests, notes)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read(path: &Path) -> Result<BruFile> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    BruFile::parse(&text).with_context(|| format!("in {}", path.display()))
+}
+
+fn seq_of(file: &BruFile) -> f64 {
+    file.block("meta")
+        .and_then(|m| m.get("seq"))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(f64::MAX)
+}
+
+/// The pairs of a block that are switched on.
+fn enabled(block: Option<&Block>) -> impl Iterator<Item = &Pair> {
+    block
+        .into_iter()
+        .flat_map(|b| b.pairs())
+        .filter(|p| p.enabled)
+}
+
+/// Sets a header, replacing one of the same name in any case.
+fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+    headers.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+    headers.push((name.to_string(), value.to_string()));
+}
+
+/// Variables with their types: `@number`, `@boolean` and `@object` above a
+/// value make it a number, true/false, or JSON.
+fn typed_vars(block: Option<&Block>) -> Vars {
+    enabled(block)
+        .map(|pair| {
+            let text = pair.value.text();
+            let value = if pair.annotation("number").is_some() {
+                serde_json::from_str::<serde_json::Number>(text.trim())
+                    .map(Value::Number)
+                    .unwrap_or(Value::from(text))
+            } else if pair.annotation("boolean").is_some() {
+                match text.trim() {
+                    "true" => Value::Bool(true),
+                    "false" => Value::Bool(false),
+                    _ => Value::from(text),
+                }
+            } else if pair.annotation("object").is_some() {
+                serde_json::from_str(&text).unwrap_or(Value::from(text))
+            } else {
+                Value::from(text)
+            };
+            (pair.key.clone(), value)
+        })
+        .collect()
+}
+
+/// Environments: each `environments/NAME.bru` file's `vars`.
+fn environments(dir: &Path) -> Result<BTreeMap<String, Vars>> {
+    let mut envs = BTreeMap::new();
+    if !dir.is_dir() {
+        return Ok(envs);
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "bru") {
+            let name = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let file = read(&path)?;
+            envs.insert(name, typed_vars(file.block("vars")));
+        }
+    }
+    Ok(envs)
+}
+
+/// A `.env` file's `NAME=value` lines, as `process.env.NAME` variables.
+fn dot_env(path: &Path) -> Result<Vars> {
+    let mut vars = Vars::new();
+    if !path.is_file() {
+        return Ok(vars);
+    }
+    let text = std::fs::read_to_string(path)?;
+    for line in text.lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((name, value)) = line.split_once('=') {
+            let value = value.trim();
+            let value = ['"', '\'']
+                .iter()
+                .find_map(|q| value.strip_prefix(*q).and_then(|v| v.strip_suffix(*q)))
+                .unwrap_or(value);
+            vars.insert(format!("{PROCESS_ENV}{}", name.trim()), Value::from(value));
+        }
+    }
+    Ok(vars)
+}
+
+/// The auth modes Hermetic sends itself.
+#[derive(Debug, Clone)]
+enum Auth {
+    None,
+    Basic {
+        username: String,
+        password: String,
+    },
+    Bearer(String),
+    ApiKey {
+        key: String,
+        value: String,
+        in_query: bool,
+    },
+    /// A mode Hermetic can't do yet.
+    Other(String),
+}
+
+impl Auth {
+    fn read(mode: &str, file: &BruFile) -> Auth {
+        let get = |block: &str, key: &str| {
+            file.block(block)
+                .and_then(|b| b.get(key))
+                .unwrap_or_default()
+        };
+        match mode {
+            "none" => Auth::None,
+            "basic" => Auth::Basic {
+                username: get("auth:basic", "username"),
+                password: get("auth:basic", "password"),
+            },
+            "bearer" => Auth::Bearer(get("auth:bearer", "token")),
+            "apikey" => Auth::ApiKey {
+                key: get("auth:apikey", "key"),
+                value: get("auth:apikey", "value"),
+                in_query: get("auth:apikey", "placement") == "queryparams",
+            },
+            other => Auth::Other(other.to_string()),
+        }
+    }
+}
+
+/// Notes for scripts and tests, which run once Hermetic has scripts.
+fn note_scripts(file: &BruFile, what: &str, notes: &mut Vec<String>) {
+    let has = |name: &str| {
+        file.block(name)
+            .and_then(Block::text)
+            .is_some_and(|t| !t.trim().is_empty())
+    };
+    let mut parts = Vec::new();
+    if has("script:pre-request") || has("script:post-response") {
+        parts.push("scripts");
+    }
+    if has("tests") {
+        parts.push("JavaScript tests");
+    }
+    if !parts.is_empty() {
+        notes.push(format!(
+            "{what}: {} not run yet {NEEDS_SCRIPTS}",
+            parts.join(" and ")
+        ));
+    }
+}
+
+/// One `.bru` request as a Hermetic test. None for kinds Hermetic doesn't
+/// send yet (gRPC, WebSocket), which get a note instead.
+fn request(
+    path: &Path,
+    file: &BruFile,
+    scope: &Scope,
+    notes: &mut Vec<String>,
+) -> Result<Option<TestCase>> {
+    let meta = file.block("meta");
+    let file_name = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let label = meta.and_then(|m| m.get("name")).unwrap_or(file_name);
+    let mut name_parts = scope.path.clone();
+    name_parts.push(label);
+    let name = name_parts.join(" / ");
+
+    let kind = meta
+        .and_then(|m| m.get("type"))
+        .unwrap_or_else(|| "http".into());
+    const METHODS: [&str; 9] = [
+        "get", "post", "put", "delete", "patch", "options", "head", "connect", "trace",
+    ];
+    let http = file
+        .blocks
+        .iter()
+        .find(|b| METHODS.contains(&b.name.as_str()) || b.name == "http");
+    let Some(http) = http.filter(|_| {
+        matches!(
+            kind.as_str(),
+            "http" | "http-request" | "graphql" | "graphql-request"
+        )
+    }) else {
+        notes.push(format!("{name}: {kind} requests are not sent yet; skipped"));
+        return Ok(None);
+    };
+    let method = if http.name == "http" {
+        http.get("method").unwrap_or_else(|| "GET".into())
+    } else {
+        http.name.clone()
+    };
+
+    // Path parameters: `/users/:id` with `params:path { id: 7 }`.
+    let mut url = http.get("url").unwrap_or_default();
+    for pair in enabled(file.block("params:path")) {
+        url = replace_path_param(&url, &pair.key, &pair.value.text());
+    }
+    let mut case = TestCase::new(&name, &method, url);
+    let mut own_notes = Vec::new();
+
+    // Headers: the collection's, then each folder's, then the request's.
+    let mut headers = scope.headers.clone();
+    for pair in enabled(file.block("headers")) {
+        set_header(&mut headers, &pair.key, &pair.value.text());
+    }
+
+    // Auth: the request's mode, or the folder's (and so on up) if it
+    // inherits.
+    let auth = match http.get("auth").as_deref() {
+        None | Some("inherit") => scope.auth.clone(),
+        Some(mode) => Some(Auth::read(mode, file)),
+    };
+    match auth {
+        None | Some(Auth::None) => {}
+        Some(Auth::Basic { username, password }) => case.basic_auth = Some((username, password)),
+        Some(Auth::Bearer(token)) => {
+            set_header(&mut headers, "Authorization", &format!("Bearer {token}"))
+        }
+        Some(Auth::ApiKey {
+            key,
+            value,
+            in_query,
+        }) => {
+            if in_query {
+                case.query.insert(key, value);
+            } else if !key.is_empty() {
+                set_header(&mut headers, &key, &value);
+            }
+        }
+        Some(Auth::Other(mode)) => own_notes.push(format!(
+            "{mode} auth is not sent yet (the Auth tab comes later)"
+        )),
+    }
+
+    // The body, by the mode the request picked.
+    let mode = http.get("body").unwrap_or_else(|| "none".into());
+    let text_of = |block: &str| file.block(block).and_then(Block::text).map(str::to_string);
+    let content_type = |headers: &mut Vec<(String, String)>, ct: &str| {
+        if !headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+        {
+            headers.push(("Content-Type".into(), ct.into()));
+        }
+    };
+    match mode.as_str() {
+        "none" => {}
+        "json" => {
+            case.body = text_of("body:json");
+            content_type(&mut headers, "application/json");
+        }
+        "text" => {
+            case.body = text_of("body:text");
+            content_type(&mut headers, "text/plain");
+        }
+        "xml" => {
+            case.body = text_of("body:xml");
+            content_type(&mut headers, "application/xml");
+        }
+        "sparql" => {
+            case.body = text_of("body:sparql");
+            content_type(&mut headers, "application/sparql-query");
+        }
+        "formUrlEncoded" => {
+            case.form = enabled(file.block("body:form-urlencoded"))
+                .map(|p| (p.key.clone(), p.value.text()))
+                .collect();
+        }
+        "graphql" => {
+            let query = text_of("body:graphql").unwrap_or_default();
+            let variables = text_of("body:graphql:vars").filter(|v| !v.trim().is_empty());
+            // The variables are JSON text that may hold {{placeholders}},
+            // so the body is put together as text.
+            case.body = Some(format!(
+                "{{\"query\":{},\"variables\":{}}}",
+                Value::from(query),
+                variables.as_deref().unwrap_or("{}")
+            ));
+            content_type(&mut headers, "application/json");
+        }
+        other => own_notes.push(format!(
+            "{other} bodies are not sent yet; sent without a body"
+        )),
+    }
+    case.headers = headers.into_iter().collect();
+
+    // Variables: the folders', then the request's own.
+    case.vars = scope.vars.clone();
+    case.vars.extend(typed_vars(file.block("vars:pre-request")));
+    for pair in enabled(file.block("vars:post-response")) {
+        match Expr::parse(&pair.value.text()) {
+            Some(expr) => {
+                case.save_from.insert(pair.key.clone(), expr);
+            }
+            None => own_notes.push(format!(
+                "post-response variable {} = {} is JavaScript, not run yet {NEEDS_SCRIPTS}",
+                pair.key,
+                pair.value.text()
+            )),
+        }
+    }
+    for pair in enabled(file.block("assert")) {
+        match Assertion::parse(&pair.key, &pair.value.text()) {
+            Ok(assertion) => case.asserts.push(assertion),
+            Err(why) => own_notes.push(format!("not checked: {why}")),
+        }
+    }
+    note_scripts(file, "", &mut own_notes);
+    for note in own_notes {
+        let note = note.trim_start_matches(": ").to_string();
+        // Script notes are counted together in `load`.
+        if !note.ends_with(NEEDS_SCRIPTS) {
+            notes.push(format!("{name}: {note}"));
+        }
+        case.notes.push(note);
+    }
+    Ok(Some(case))
+}
+
+/// `/users/:id/posts` with id = 7 is `/users/7/posts`.
+fn replace_path_param(url: &str, name: &str, value: &str) -> String {
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url, None),
+    };
+    let target = format!(":{name}");
+    let replaced: Vec<String> = base
+        .split('/')
+        .map(|seg| {
+            if seg == target {
+                value.to_string()
+            } else {
+                seg.to_string()
+            }
+        })
+        .collect();
+    let mut out = replaced.join("/");
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(q);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small collection on disk, removed when dropped.
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn collection(name: &str, files: &[(&str, &str)]) -> Dir {
+        let dir =
+            std::env::temp_dir().join(format!("hermetic-bruno-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        Dir(dir)
+    }
+
+    fn users(test: &str) -> Dir {
+        collection(
+            &format!("users-{test}"),
+            &[
+                (
+                    "bruno.json",
+                    r#"{ "version": "1", "name": "users", "type": "collection" }"#,
+                ),
+                (".env", "API_TOKEN=s3cret\n"),
+                (
+                    "collection.bru",
+                    "headers {\n  x-app: hermetic\n}\n\nauth {\n  mode: bearer\n}\n\nauth:bearer {\n  token: {{process.env.API_TOKEN}}\n}\n\nvars:pre-request {\n  @number\n  page: 1\n}\n",
+                ),
+                (
+                    "environments/Local.bru",
+                    "vars {\n  host: http://localhost:3000\n  ~off: no\n}\nvars:secret [\n  password\n]\n",
+                ),
+                (
+                    "users/folder.bru",
+                    "meta {\n  name: Users\n  seq: 1\n}\n\nheaders {\n  x-folder: users\n}\n\nvars:pre-request {\n  path: users\n}\n",
+                ),
+                (
+                    "users/Create user.bru",
+                    "meta {\n  name: Create user\n  type: http\n  seq: 1\n}\n\npost {\n  url: {{host}}/{{path}}\n  body: json\n  auth: inherit\n}\n\nbody:json {\n  {\"name\": \"Ada\", \"page\": {{page}}}\n}\n\nvars:post-response {\n  user_id: res.body.id\n  odd: res.body.items.map(x => x)\n}\n\nassert {\n  res.status: eq 201\n  res.body.id: isNumber\n}\n\ntests {\n  test(\"x\", () => {});\n}\n",
+                ),
+                (
+                    "users/Get user.bru",
+                    "meta {\n  name: Get user\n  seq: 2\n}\n\nget {\n  url: {{host}}/users/:id?fields=name\n  body: none\n  auth: none\n}\n\nparams:path {\n  id: {{user_id}}\n}\n\nheaders {\n  ~x-off: 1\n  X-Folder: overridden\n}\n",
+                ),
+                (
+                    "Login.bru",
+                    "meta {\n  name: Login\n  seq: 5\n}\n\npost {\n  url: {{host}}/login\n  body: formUrlEncoded\n  auth: basic\n}\n\nauth:basic {\n  username: ada\n  password: {{password}}\n}\n\nbody:form-urlencoded {\n  user: ada\n  ~skip: 1\n}\n",
+                ),
+                (
+                    "Stream.bru",
+                    "meta {\n  name: Stream\n  type: ws\n  seq: 9\n}\n\nws {\n  url: ws://localhost\n}\n",
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn loads_a_collection_with_everything_inherited() {
+        let dir = users("all");
+        let file = load(&dir.0).unwrap();
+        let names: Vec<&str> = file.tests.iter().map(|t| t.name.as_str()).collect();
+        // Requests first, by seq, then folders by seq.
+        assert_eq!(names, ["Login", "Users / Create user", "Users / Get user"]);
+
+        let create = &file.tests[1];
+        assert_eq!(create.method().unwrap(), "POST");
+        assert_eq!(create.url, "{{host}}/{{path}}");
+        assert_eq!(create.headers["x-app"], "hermetic");
+        assert_eq!(create.headers["x-folder"], "users");
+        assert_eq!(
+            create.headers["Authorization"],
+            "Bearer {{process.env.API_TOKEN}}"
+        );
+        assert_eq!(create.headers["Content-Type"], "application/json");
+        assert_eq!(create.vars["path"], "users");
+        assert_eq!(create.save_from["user_id"], Expr::Body(vec!["id".into()]));
+        assert_eq!(create.asserts.len(), 2);
+        assert!(
+            create
+                .notes
+                .iter()
+                .any(|n| n.contains("res.body.items.map")),
+            "{:?}",
+            create.notes
+        );
+        assert!(
+            create.notes.iter().any(|n| n.contains("JavaScript tests")),
+            "{:?}",
+            create.notes
+        );
+
+        let get = &file.tests[2];
+        assert_eq!(get.url, "{{host}}/users/{{user_id}}?fields=name");
+        assert!(!get.headers.contains_key("Authorization"));
+        assert!(!get.headers.contains_key("x-off"));
+        assert_eq!(
+            get.headers.get("X-Folder").map(String::as_str),
+            Some("overridden")
+        );
+        assert!(!get.headers.contains_key("x-folder"));
+
+        let login = &file.tests[0];
+        assert_eq!(login.form, [("user".to_string(), "ada".to_string())]);
+        assert_eq!(
+            login.basic_auth,
+            Some(("ada".into(), "{{password}}".into()))
+        );
+
+        assert_eq!(file.vars["process.env.API_TOKEN"], "s3cret");
+        assert_eq!(file.vars["page"], 1);
+        assert_eq!(file.env["Local"]["host"], "http://localhost:3000");
+        assert!(!file.env["Local"].contains_key("off"));
+        assert!(
+            file.notes
+                .iter()
+                .any(|n| n.contains("ws requests are not sent yet")),
+            "{:?}",
+            file.notes
+        );
+    }
+
+    #[test]
+    fn runs_one_folder_or_one_file_with_shared_settings() {
+        let dir = users("part");
+        let folder = load(&dir.0.join("users")).unwrap();
+        assert_eq!(folder.tests.len(), 2);
+        assert_eq!(folder.tests[0].headers["x-app"], "hermetic");
+        let one = load(&dir.0.join("users/Get user.bru")).unwrap();
+        assert_eq!(one.tests.len(), 1);
+        assert_eq!(one.tests[0].name, "Users / Get user");
+    }
+
+    #[test]
+    fn explains_problems() {
+        let dir = collection(
+            "bad",
+            &[("bruno.json", "{}"), ("Bad.bru", "get {\n  url x\n}\n")],
+        );
+        let err = format!("{:#}", load(&dir.0).unwrap_err());
+        assert!(
+            err.contains("Bad.bru") && err.contains("key: value"),
+            "{err}"
+        );
+        let err = format!("{:#}", load(&std::env::temp_dir()).unwrap_err());
+        assert!(err.contains("not in a Bruno collection"), "{err}");
+    }
+
+    #[test]
+    fn path_params_leave_the_rest_alone() {
+        assert_eq!(
+            replace_path_param("{{h}}/a/:id/b/:idx?q=:id", "id", "7"),
+            "{{h}}/a/7/b/:idx?q=:id"
+        );
+    }
+
+    /// Bruno's own test collection loads. Set BRUNO_COLLECTION to a
+    /// checkout of packages/bruno-tests/collection to run it.
+    #[test]
+    fn bruno_test_collection_loads() {
+        let Ok(root) = std::env::var("BRUNO_COLLECTION") else {
+            return;
+        };
+        let file = load(Path::new(&root)).unwrap();
+        eprintln!(
+            "{} requests, {} notes, envs {:?}",
+            file.tests.len(),
+            file.notes.len(),
+            file.env.keys().collect::<Vec<_>>()
+        );
+        for note in file.notes.iter().take(15) {
+            eprintln!("  {note}");
+        }
+        assert!(file.tests.len() > 150);
+    }
+}

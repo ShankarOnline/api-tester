@@ -8,9 +8,26 @@ use serde_json::Value;
 /// Variable name -> value. Values keep their JSON type (string, number, ...).
 pub type Vars = HashMap<String, Value>;
 
-/// Variable names use letters, digits and `_`.
+/// Variable names use letters, digits, `_`, `-` and `.` (as Bruno's do,
+/// like `echo-host` or `env.var1`).
 pub fn is_valid_name(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// `{{process.env.NAME}}` is the environment variable NAME, as in Bruno:
+/// a way to keep secrets out of files.
+pub const PROCESS_ENV: &str = "process.env.";
+
+/// True if `{{name}}` has a value: in `vars`, or as a set environment
+/// variable.
+pub fn is_set(name: &str, vars: &Vars) -> bool {
+    vars.contains_key(name)
+        || name
+            .strip_prefix(PROCESS_ENV)
+            .is_some_and(|env| std::env::var_os(env).is_some())
 }
 
 /// A piece of text: either plain text or a `{{name}}` placeholder.
@@ -61,7 +78,7 @@ pub fn render(s: &str, vars: &Vars) -> Result<String> {
     for piece in pieces(s) {
         match piece {
             Piece::Text(text) => out.push_str(text),
-            Piece::Var(name) => out.push_str(&as_text(lookup(name, vars)?)),
+            Piece::Var(name) => out.push_str(&as_text(&lookup(name, vars)?)),
         }
     }
     Ok(out)
@@ -73,7 +90,7 @@ pub fn render_json(value: &Value, vars: &Vars) -> Result<Value> {
         Value::String(s) => match pieces(s).as_slice() {
             // The whole string is one variable: keep its type, so a saved
             // number 7 stays 7 instead of becoming the text "7".
-            [Piece::Var(name)] => lookup(name, vars)?.clone(),
+            [Piece::Var(name)] => lookup(name, vars)?,
             _ => Value::String(render(s, vars)?),
         },
         Value::Array(items) => Value::Array(
@@ -91,11 +108,17 @@ pub fn render_json(value: &Value, vars: &Vars) -> Result<Value> {
     })
 }
 
-fn lookup<'v>(name: &str, vars: &'v Vars) -> Result<&'v Value> {
-    match vars.get(name) {
-        Some(value) => Ok(value),
-        None => bail!("unknown variable {{{{{name}}}}}"),
+fn lookup(name: &str, vars: &Vars) -> Result<Value> {
+    if let Some(value) = vars.get(name) {
+        return Ok(value.clone());
     }
+    if let Some(env) = name.strip_prefix(PROCESS_ENV) {
+        return match std::env::var(env) {
+            Ok(value) => Ok(Value::from(value)),
+            Err(_) => bail!("{{{{{name}}}}}: the environment variable {env} is not set"),
+        };
+    }
+    bail!("unknown variable {{{{{name}}}}}")
 }
 
 /// How a value looks inside text: strings without quotes, the rest as JSON.
@@ -170,6 +193,21 @@ mod tests {
     fn renders_nested_json() {
         let rendered = render_json(&json!([{ "ids": ["{{id}}", 1] }]), &vars()).unwrap();
         assert_eq!(rendered, json!([{ "ids": [7, 1] }]));
+    }
+
+    #[test]
+    fn names_may_have_dashes_and_dots_and_read_the_environment() {
+        assert_eq!(
+            placeholders("{{echo-host}}/{{env.var1}}"),
+            ["echo-host", "env.var1"]
+        );
+        // PATH is set wherever the tests run.
+        let path = std::env::var("PATH").unwrap();
+        assert_eq!(render("{{process.env.PATH}}", &vars()).unwrap(), path);
+        assert!(is_set("process.env.PATH", &vars()));
+        assert!(!is_set("process.env.HERMETIC_SURELY_UNSET", &vars()));
+        let err = render("{{process.env.HERMETIC_SURELY_UNSET}}", &vars()).unwrap_err();
+        assert!(err.to_string().contains("not set"), "{err}");
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! Hermetic's engine: test files, the runner, the webhook catcher, fixtures
 //! and signatures. The `hermetic` command and the desktop app both use it.
 
+pub mod assert;
+pub mod bru;
+pub mod bruno;
 pub mod catcher;
 pub mod check;
 pub mod curl;
