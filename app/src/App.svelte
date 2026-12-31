@@ -7,9 +7,12 @@
   import WebhookDetail from "./lib/WebhookDetail.svelte";
   import ReplayPanel from "./lib/ReplayPanel.svelte";
   import TestsView from "./lib/TestsView.svelte";
+  import CollectionView from "./lib/CollectionView.svelte";
 
   /** Which screen shows: remembered between runs. */
-  let mode = $state<"webhooks" | "tests">(localStorage.getItem("mode") === "tests" ? "tests" : "webhooks");
+  type Mode = "webhooks" | "tests" | "collections";
+  const savedMode = localStorage.getItem("mode");
+  let mode = $state<Mode>(savedMode === "tests" || savedMode === "collections" ? savedMode : "webhooks");
   $effect(() => localStorage.setItem("mode", mode));
 
   let host = $state("127.0.0.1");
@@ -166,6 +169,7 @@
       <div class="modes" role="tablist" aria-label="Screen">
         <button type="button" role="tab" aria-selected={mode === "webhooks"} onclick={() => (mode = "webhooks")}>Webhooks</button>
         <button type="button" role="tab" aria-selected={mode === "tests"} onclick={() => (mode = "tests")}>Tests</button>
+        <button type="button" role="tab" aria-selected={mode === "collections"} onclick={() => (mode = "collections")}>Collections</button>
       </div>
     </div>
 
@@ -244,6 +248,7 @@
   </main>
   <!-- Hidden, not removed, so results stay while you look at webhooks. -->
   <TestsView hidden={mode !== "tests"} />
+  <CollectionView hidden={mode !== "collections"} />
 </div>
 
 <style>

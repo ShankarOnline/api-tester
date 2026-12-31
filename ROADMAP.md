@@ -51,16 +51,24 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       inherited headers, auth (Basic, Bearer, API key) and variables, JSON,
       text, XML, form and GraphQL bodies, Bruno's 28 assertion operators in
       Rust, and post-response variables. See [docs/bruno.md](docs/bruno.md)
+- [x] **Bruno collections in the desktop app**: a Collections screen with
+      the folder tree, Bruno's request tabs (Params with on/off switches
+      kept in step with the URL, Body, Headers, Auth, Vars, Assert, Script,
+      Tests, Docs), send, run a folder, new requests, and saving back to
+      `.bru` changing only what was edited
+- [x] **OpenCollection YAML collections** read, sent and run, in the CLI
+      and the app (all of Bruno's e2e YAML fixtures read); saving YAML is
+      still to do
 - [ ] **Collection formats, all native and equal**: Bruno `.bru` files,
       OpenCollection YAML, Hermetic `.toml`, and REST Client `.http` files,
       each read and written, so a Bruno or REST Client repo opens in
       Hermetic as it is. Hermetic's extras (webhooks, fixtures, signatures)
       go in extra blocks. (Ports `bruno-lang`, `bruno-schema`,
       `bruno-filestore`.)
-- [ ] **Collections as folders**: a folder (with subfolders) is a
-      collection, shown as a tree in the sidebar, with folder-level
-      variables, headers and auth; run a folder, a file or one request
-- [ ] Parameters with on/off switches and descriptions
+- [ ] **Collections as folders** for Hermetic's own `.toml` files too:
+      a folder (with subfolders) shown as a tree, with folder-level
+      variables, headers and auth (Bruno collections already work this way)
+- [ ] Parameter descriptions; editing folder and collection settings in the app
 - [ ] Collection and folder environments, shared by every file in them
 
 ## Next: v0.4, scripts and API docs

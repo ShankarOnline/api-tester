@@ -6,6 +6,10 @@
 //! inside; `environments/*.bru` are the environments; a `.env` file next to
 //! `bruno.json` gives `{{process.env.NAME}}` values.
 //!
+//! Bruno's newer OpenCollection YAML layout works the same way: an
+//! `opencollection.yml` instead of `bruno.json` and `collection.bru`, and
+//! `.yml` files instead of `.bru` ones (see [`crate::opencollection`]).
+//!
 //! Loading turns all of it into an ordinary Hermetic [`TestFile`]: the
 //! runner, the CLI and the app don't need to know it came from Bruno.
 //! What Hermetic can't run yet (scripts, some auth modes, multipart bodies)
@@ -23,6 +27,7 @@ use serde_json::Value;
 
 use crate::assert::{Assertion, Expr};
 use crate::bru::{Block, BruFile, Pair};
+use crate::opencollection;
 use crate::testfile::{TestCase, TestFile};
 use crate::vars::{PROCESS_ENV, Vars};
 
@@ -33,26 +38,70 @@ const NEEDS_SCRIPTS: &str = "(scripts come in v0.4)";
 /// The file that marks a folder as a Bruno collection.
 pub const MARKER: &str = "bruno.json";
 
-/// The Bruno collection `path` is in (a folder holding `bruno.json`), if
-/// any: `path` itself, or a folder above it.
+/// The Bruno collection `path` is in (a folder holding `bruno.json` or
+/// `opencollection.yml`), if any: `path` itself, or a folder above it.
 pub fn find_root(path: &Path) -> Option<PathBuf> {
     let start = if path.is_dir() { path } else { path.parent()? };
     start
         .ancestors()
-        .find(|dir| dir.join(MARKER).is_file())
+        .find(|dir| dir.join(MARKER).is_file() || dir.join(opencollection::MARKER).is_file())
         .map(Path::to_path_buf)
 }
 
+/// True if the collection at `root` is OpenCollection YAML.
+pub fn is_yaml_collection(root: &Path) -> bool {
+    root.join(opencollection::MARKER).is_file()
+}
+
 /// True if `path` should be run as (part of) a Bruno collection: a `.bru`
-/// file, or a folder inside one.
+/// file, a `.yml` request in a collection, or a folder inside one.
 pub fn is_bruno_path(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "bru") || (path.is_dir() && find_root(path).is_some())
+    path.extension().is_some_and(|e| e == "bru")
+        || (path.is_dir() && find_root(path).is_some())
+        || (opencollection::is_yaml(path)
+            && find_root(path).is_some_and(|r| is_yaml_collection(&r)))
+}
+
+/// True for a file name that is a request (not settings or the marker).
+fn is_request_file(name: &str) -> bool {
+    let shared = [
+        "folder.bru",
+        "collection.bru",
+        "folder.yml",
+        "folder.yaml",
+        opencollection::MARKER,
+    ];
+    (name.ends_with(".bru") || name.ends_with(".yml") || name.ends_with(".yaml"))
+        && !shared.contains(&name)
+}
+
+/// A folder's (or the collection's) shared settings file, if it has one.
+fn settings_file(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
+}
+
+fn folder_file(dir: &Path) -> Option<PathBuf> {
+    settings_file(dir, &["folder.bru", "folder.yml", "folder.yaml"])
 }
 
 /// Loads the requests at `path`: a whole collection, one of its folders,
 /// or one `.bru` file. Shared settings come from the collection and the
 /// folders above, whichever part is run.
 pub fn load(path: &Path) -> Result<TestFile> {
+    load_with(path, None)
+}
+
+/// Loads one request whose text is being edited (and may not be saved):
+/// `file` stands in for what's on disk at `path`, with everything it
+/// inherits from the folders above.
+pub fn load_edited(path: &Path, file: &BruFile) -> Result<TestFile> {
+    let canonical = path
+        .canonicalize()
+        .with_context(|| format!("could not open {}", path.display()))?;
+    load_with(path, Some((&canonical, file)))
+}
+
+fn load_with(path: &Path, edited: Option<(&Path, &BruFile)>) -> Result<TestFile> {
     let root = find_root(path).with_context(|| {
         format!(
             "{} is not in a Bruno collection (no {MARKER} in it or a folder above it)",
@@ -67,8 +116,8 @@ pub fn load(path: &Path) -> Result<TestFile> {
     let mut notes = Vec::new();
     let mut vars = dot_env(&root.join(".env"))?;
     let mut scope = Scope::default();
-    let collection_bru = root.join("collection.bru");
-    if collection_bru.is_file() {
+    if let Some(collection_bru) = settings_file(&root, &["collection.bru", opencollection::MARKER])
+    {
         let file = read(&collection_bru)?;
         vars.extend(typed_vars(file.block("vars:pre-request")));
         scope = scope.inside(&file, "the collection", &mut notes);
@@ -76,7 +125,7 @@ pub fn load(path: &Path) -> Result<TestFile> {
     let env = environments(&root.join("environments"))?;
 
     let mut tests = Vec::new();
-    walk(&root, &root, &path, &scope, &mut tests, &mut notes)?;
+    walk(&root, &root, &path, edited, &scope, &mut tests, &mut notes)?;
     if tests.is_empty() {
         bail!("no requests found in {}", path.display());
     }
@@ -144,6 +193,7 @@ fn walk(
     root: &Path,
     dir: &Path,
     only: &Path,
+    edited: Option<(&Path, &BruFile)>,
     scope: &Scope,
     tests: &mut Vec<TestCase>,
     notes: &mut Vec<String>,
@@ -166,7 +216,7 @@ fn walk(
             if !skip {
                 folders.push(path);
             }
-        } else if name.ends_with(".bru") && !matches!(name, "folder.bru" | "collection.bru") {
+        } else if is_request_file(name) {
             requests.push(path);
         }
     }
@@ -178,7 +228,10 @@ fn walk(
         if !(only == root || path.starts_with(only)) {
             continue;
         }
-        let file = read(&path)?;
+        let file = match edited {
+            Some((at, file)) if at == path => file.clone(),
+            _ => read(&path)?,
+        };
         let seq = seq_of(&file);
         items.push((0, seq, path, Some(file)));
     }
@@ -187,11 +240,9 @@ fn walk(
         if !(path.starts_with(only) || only.starts_with(&path)) {
             continue;
         }
-        let folder_bru = path.join("folder.bru");
-        let seq = if folder_bru.is_file() {
-            seq_of(&read(&folder_bru)?)
-        } else {
-            f64::MAX
+        let seq = match folder_file(&path) {
+            Some(folder_bru) => seq_of(&read(&folder_bru)?),
+            None => f64::MAX,
         };
         items.push((1, seq, path, None));
     }
@@ -205,13 +256,12 @@ fn walk(
                 }
             }
             None => {
-                let folder_bru = path.join("folder.bru");
                 let name = path
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                let mut inner = if folder_bru.is_file() {
+                let mut inner = if let Some(folder_bru) = folder_file(&path) {
                     let file = read(&folder_bru)?;
                     let label = file
                         .block("meta")
@@ -226,17 +276,170 @@ fn walk(
                     s
                 };
                 inner.path.retain(|p| !p.is_empty());
-                walk(root, &path, only, &inner, tests, notes)?;
+                walk(root, &path, only, edited, &inner, tests, notes)?;
             }
         }
     }
     Ok(())
 }
 
-fn read(path: &Path) -> Result<BruFile> {
+/// A folder or request in a collection, for the app's sidebar.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Node {
+    pub name: String,
+    pub path: PathBuf,
+    /// "folder" or "request".
+    pub kind: &'static str,
+    /// For a request: GET, POST... (or GRPC, WS for kinds not sent yet).
+    pub method: Option<String>,
+    pub children: Vec<Node>,
+}
+
+/// The collection's folders and requests, in run order.
+pub fn tree(root: &Path) -> Result<Node> {
+    let label = std::fs::read_to_string(root.join(MARKER))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("name").and_then(Value::as_str).map(String::from))
+        .or_else(|| {
+            std::fs::read_to_string(root.join(opencollection::MARKER))
+                .ok()
+                .and_then(|t| opencollection::collection_name(&t))
+        })
+        .unwrap_or_else(|| {
+            root.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        });
+    folder_node(root, root, label)
+}
+
+fn folder_node(root: &Path, dir: &Path, name: String) -> Result<Node> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("could not read {}", dir.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    entries.sort();
+    let mut items: Vec<(u8, f64, Node)> = Vec::new();
+    for path in entries {
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        if path.is_dir() {
+            if file_name.starts_with('.')
+                || (dir == root && matches!(file_name.as_str(), "node_modules" | "environments"))
+            {
+                continue;
+            }
+            let (label, seq) = match folder_file(&path).map(|f| read(&f)).transpose()? {
+                Some(f) => (
+                    f.block("meta")
+                        .and_then(|m| m.get("name"))
+                        .unwrap_or(file_name.clone()),
+                    seq_of(&f),
+                ),
+                None => (file_name.clone(), f64::MAX),
+            };
+            items.push((1, seq, folder_node(root, &path, label)?));
+        } else if is_request_file(&file_name) {
+            let stem = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            // A file that doesn't read still shows, so it can be found.
+            let (label, method, seq) = match read(&path) {
+                Ok(f) => {
+                    let label = f
+                        .block("meta")
+                        .and_then(|m| m.get("name"))
+                        .unwrap_or_else(|| stem.clone());
+                    let method = f
+                        .blocks
+                        .iter()
+                        .find_map(|b| match b.name.as_str() {
+                            "http" => b.get("method"),
+                            "grpc" | "ws" => Some(b.name.clone()),
+                            n if [
+                                "get", "post", "put", "delete", "patch", "options", "head",
+                                "connect", "trace",
+                            ]
+                            .contains(&n) =>
+                            {
+                                Some(n.to_string())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| "get".into())
+                        .to_uppercase();
+                    (label, method, seq_of(&f))
+                }
+                Err(_) => (stem, "?".into(), f64::MAX),
+            };
+            items.push((
+                0,
+                seq,
+                Node {
+                    name: label,
+                    path,
+                    kind: "request",
+                    method: Some(method),
+                    children: Vec::new(),
+                },
+            ));
+        }
+    }
+    items.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.path.cmp(&b.2.path))
+    });
+    Ok(Node {
+        name,
+        path: dir.to_path_buf(),
+        kind: "folder",
+        method: None,
+        children: items.into_iter().map(|(_, _, n)| n).collect(),
+    })
+}
+
+/// The next free `seq` in a folder: one more than the highest.
+pub fn next_seq(dir: &Path) -> u32 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_request_file)
+        })
+        .filter_map(|p| read(&p).ok())
+        .map(|f| seq_of(&f))
+        .filter(|s| s.is_finite() && *s < 1e9)
+        .fold(0.0, f64::max) as u32
+        + 1
+}
+
+/// Reads a `.bru` file, or an OpenCollection `.yml` as the `.bru` it
+/// stands for.
+pub fn read(path: &Path) -> Result<BruFile> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("could not read {}", path.display()))?;
-    BruFile::parse(&text).with_context(|| format!("in {}", path.display()))
+    let file = if opencollection::is_yaml(path) {
+        if path.parent().is_some_and(|p| p.ends_with("environments")) {
+            opencollection::env_to_bru(&text)
+        } else {
+            opencollection::to_bru(&text)
+        }
+    } else {
+        BruFile::parse(&text)
+    };
+    file.with_context(|| format!("in {}", path.display()))
 }
 
 fn seq_of(file: &BruFile) -> f64 {
@@ -286,7 +489,7 @@ fn typed_vars(block: Option<&Block>) -> Vars {
         .collect()
 }
 
-/// Environments: each `environments/NAME.bru` file's `vars`.
+/// Environments: each `environments/NAME.bru` (or `.yml`) file's `vars`.
 fn environments(dir: &Path) -> Result<BTreeMap<String, Vars>> {
     let mut envs = BTreeMap::new();
     if !dir.is_dir() {
@@ -294,7 +497,7 @@ fn environments(dir: &Path) -> Result<BTreeMap<String, Vars>> {
     }
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "bru") {
+        if path.extension().is_some_and(|e| e == "bru") || opencollection::is_yaml(&path) {
             let name = path
                 .file_stem()
                 .unwrap_or_default()
@@ -657,6 +860,54 @@ mod tests {
         )
     }
 
+    /// The same kind of collection in OpenCollection YAML.
+    #[test]
+    fn loads_an_opencollection_yaml_collection() {
+        let dir = collection(
+            "yaml",
+            &[
+                (
+                    "opencollection.yml",
+                    "opencollection: 1.0.0\ninfo:\n  name: Shop\nrequest:\n  headers:\n    - name: x-app\n      value: hermetic\n  auth:\n    type: bearer\n    token: \"{{token}}\"\n",
+                ),
+                (
+                    "environments/local.yml",
+                    "name: local\nvariables:\n  - name: host\n    value: http://localhost:3000\n  - secret: true\n    name: token\n",
+                ),
+                (
+                    "users/folder.yml",
+                    "info:\n  name: Users\n  type: folder\n  seq: 1\nrequest:\n  headers:\n    - name: x-folder\n      value: users\n",
+                ),
+                (
+                    "users/Get user.yml",
+                    "info:\n  name: Get user\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"{{host}}/users/{{user_id}}\"\n  auth: inherit\nruntime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n",
+                ),
+                (
+                    "users/Create user.yml",
+                    "info:\n  name: Create user\n  type: http\n  seq: 1\nhttp:\n  method: POST\n  url: \"{{host}}/users\"\n  body:\n    type: json\n    data: '{\"name\": \"Ada\"}'\n  auth: inherit\nruntime:\n  actions:\n    - type: set-variable\n      phase: after-response\n      selector:\n        expression: res.body.id\n      variable:\n        name: user_id\n",
+                ),
+            ],
+        );
+        let file = load(&dir.0).unwrap();
+        let names: Vec<&str> = file.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Users / Create user", "Users / Get user"]);
+        let create = &file.tests[0];
+        assert_eq!(create.method().unwrap(), "POST");
+        assert_eq!(create.headers["x-app"], "hermetic");
+        assert_eq!(create.headers["x-folder"], "users");
+        assert_eq!(create.headers["Authorization"], "Bearer {{token}}");
+        assert_eq!(create.save_from["user_id"], Expr::Body(vec!["id".into()]));
+        assert_eq!(file.tests[1].asserts.len(), 1);
+        assert_eq!(file.env["local"]["host"], "http://localhost:3000");
+        assert!(is_yaml_collection(&dir.0));
+        assert!(is_bruno_path(&dir.0.join("users/Get user.yml")));
+        assert_eq!(tree(&dir.0).unwrap().name, "Shop");
+        assert_eq!(
+            load(&dir.0.join("users/Get user.yml")).unwrap().tests.len(),
+            1
+        );
+    }
+
     #[test]
     fn loads_a_collection_with_everything_inherited() {
         let dir = users("all");
@@ -746,6 +997,50 @@ mod tests {
         );
         let err = format!("{:#}", load(&std::env::temp_dir()).unwrap_err());
         assert!(err.contains("not in a Bruno collection"), "{err}");
+    }
+
+    #[test]
+    fn the_tree_is_in_run_order() {
+        let dir = users("tree");
+        let root = tree(&dir.0).unwrap();
+        assert_eq!(root.name, "users");
+        let names: Vec<(&str, Option<&str>)> = root
+            .children
+            .iter()
+            .map(|n| (n.name.as_str(), n.method.as_deref()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Login", Some("POST")),
+                ("Stream", Some("WS")),
+                ("Users", None)
+            ]
+        );
+        let users = &root.children[2];
+        assert_eq!(users.children.len(), 2);
+        assert_eq!(users.children[1].name, "Get user");
+        assert_eq!(next_seq(&dir.0.join("users")), 3);
+    }
+
+    #[test]
+    fn an_edited_request_is_sent_with_what_it_inherits() {
+        let dir = users("edited");
+        let path = dir.0.join("users/Get user.bru");
+        let mut file = read(&path).unwrap();
+        let mut request = crate::bruno_edit::BruRequest::read(&file, "x");
+        request.url = "{{host}}/edited".into();
+        request.apply(&mut file);
+        let loaded = load_edited(&path, &file).unwrap();
+        assert_eq!(loaded.tests.len(), 1);
+        assert_eq!(loaded.tests[0].url, "{{host}}/edited");
+        assert_eq!(loaded.tests[0].headers["x-app"], "hermetic");
+        // Not saved: the file on disk is as it was.
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("/users/:id")
+        );
     }
 
     #[test]

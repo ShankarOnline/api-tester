@@ -97,10 +97,12 @@ check its signature, and replay recorded fixtures. See [`samples/`](samples/)
 for working examples of each, and [docs/test-files.md](docs/test-files.md)
 for the whole format.
 
-**Bruno collections** run as they are, with no import:
-`hermetic test my-api --env Local` runs the collection in `my-api`
-(environments, inherited headers, auth and variables, and its `assert`
-blocks). See [docs/bruno.md](docs/bruno.md) for what runs today.
+**Bruno collections** run as they are, with no import, in `.bru` or
+OpenCollection YAML: `hermetic test my-api --env Local` runs the collection
+in `my-api` (environments, inherited headers, auth and variables, and its
+`assert` blocks). In the app, the **Collections** screen opens one as a
+folder tree with Bruno's request tabs, and saves edits back to the `.bru`
+files. See [docs/bruno.md](docs/bruno.md) for what runs today.
 
 ## Build from source
 

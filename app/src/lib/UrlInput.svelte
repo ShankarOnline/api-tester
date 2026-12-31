@@ -14,11 +14,11 @@
 
   const parts = $derived.by(() => {
     const out: { text: string; kind: "" | "var" | "unknown" }[] = [];
-    const re = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
+    const re = /\{\{\s*([A-Za-z0-9_.$-]+)\s*\}\}/g;
     let last = 0;
     for (const m of value.matchAll(re)) {
       if (m.index! > last) out.push({ text: value.slice(last, m.index), kind: "" });
-      out.push({ text: m[0], kind: known.has(m[1]) ? "var" : "unknown" });
+      out.push({ text: m[0], kind: known.has(m[1]) || m[1].startsWith("process.env.") ? "var" : "unknown" });
       last = m.index! + m[0].length;
     }
     if (last < value.length) out.push({ text: value.slice(last), kind: "" });

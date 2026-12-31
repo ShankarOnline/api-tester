@@ -14,6 +14,8 @@ licence notices are kept here and at the top of each ported file.
 | `src/bru.rs` | `packages/bruno-lang/v2/src` (`bruToJson.js`, `envToJson.js`, `jsonToBru.js`, `utils.js`): reading and writing `.bru` files |
 | `src/assert.rs` | `packages/bruno-js/src/runtime/assert-runtime.js` and `packages/bruno-js/src/utils.js`: assertion operators and how values are read |
 | `src/bruno.rs` | Bruno's collection layout and rules (`bruno.json`, `collection.bru`, `folder.bru`, `environments/`, `.env`, inherited headers, auth and variables) |
+| `src/bruno_edit.rs` | `packages/bruno-lang/v2/src/jsonToBru.js`: which blocks a request has and the order Bruno writes them in |
+| `src/opencollection.rs` | `packages/bruno-filestore/src/formats/yml` (`parseItem.ts`, `parseFolder.ts`, `parseCollection.ts`, `parseEnvironment.ts`, `items/`, `common/`): reading OpenCollection YAML |
 
 ```text
 MIT License

@@ -145,3 +145,61 @@ export interface Exchange {
   saved: Record<string, unknown>;
   notes: string[];
 }
+
+/** A row that can be switched off, as in Bruno's tables. */
+export interface Kv {
+  name: string;
+  value: string;
+  enabled: boolean;
+}
+
+/** A Bruno request, with the parts Bruno's tabs show (from bruno_edit.rs). */
+export interface BruRequest {
+  name: string;
+  method: string;
+  url: string;
+  params: Kv[];
+  path_params: Kv[];
+  headers: Kv[];
+  body_mode: string;
+  body: string;
+  graphql_vars: string;
+  form: Kv[];
+  auth_mode: string;
+  auth: Kv[];
+  vars_pre: Kv[];
+  vars_post: Kv[];
+  asserts: Kv[];
+  script_pre: string;
+  script_post: string;
+  tests: string;
+  docs: string;
+}
+
+export interface BruOpened {
+  request: BruRequest;
+  notes: string[];
+  /** Why it can't be saved (OpenCollection YAML, for now). */
+  read_only: string | null;
+}
+
+/** A folder or request in a Bruno collection. */
+export interface CollectionNode {
+  name: string;
+  path: string;
+  kind: "folder" | "request";
+  method: string | null;
+  children: CollectionNode[];
+}
+
+export interface Collection {
+  root: string;
+  tree: CollectionNode;
+  branch: string | null;
+  /** Environment name -> its variable names. */
+  envs: Record<string, string[]>;
+  vars: string[];
+  notes: string[];
+  /** OpenCollection YAML: read-only in the app for now. */
+  yaml: boolean;
+}

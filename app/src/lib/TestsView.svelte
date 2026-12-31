@@ -177,7 +177,7 @@
 
 {#if editing}
   <div class={["editing", { gone: hidden }]}>
-    <RequestEditor path={editing} bind:env onclose={closeEditor} />
+    <RequestEditor path={editing} bind:env onclose={closeEditor} active={!hidden} />
   </div>
 {/if}
 <main class={{ gone: hidden || editing !== null }}>

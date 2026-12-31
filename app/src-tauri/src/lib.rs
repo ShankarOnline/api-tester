@@ -5,10 +5,14 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::net::{IpAddr, SocketAddr};
+use std::ops::Not;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use hermetic::bru::BruFile;
+use hermetic::bruno::{self, Node};
+use hermetic::bruno_edit::BruRequest;
 use hermetic::catcher::{self, Captured};
 use hermetic::edit::{self, EditDoc, EditTest};
 use hermetic::fixture::Fixture;
@@ -427,7 +431,7 @@ fn load_test_file(path: String, env: Option<String>) -> Result<TestFileInfo, Str
 /// `env`, as `hermetic test` does before sending anything. Also returns
 /// the values that replace its [vars] (the environment's).
 fn load_tests(path: &str, env: Option<&str>) -> Result<(TestFile, Vars), String> {
-    let file = TestFile::load(Path::new(path)).map_err(|e| one_line(&format!("{e:#}")))?;
+    let file = TestFile::load_any(Path::new(path)).map_err(|e| one_line(&format!("{e:#}")))?;
     let overrides = file
         .overrides(env, &Vars::new())
         .and_then(|vars| file.check_variables(&vars).map(|()| vars))
@@ -671,6 +675,214 @@ fn import_curl(command: String) -> Result<EditTest, String> {
     ))
 }
 
+/// A Bruno collection opened in the app.
+#[derive(Debug, Serialize)]
+struct Collection {
+    root: PathBuf,
+    tree: Node,
+    branch: Option<String>,
+    /// Environment name -> its variable names.
+    envs: BTreeMap<String, Vec<String>>,
+    /// Variables every request has: the collection's and the `.env` file's.
+    vars: Vec<String>,
+    /// What can't run yet.
+    notes: Vec<String>,
+    /// OpenCollection YAML: read-only in the app for now.
+    yaml: bool,
+}
+
+/// Why OpenCollection YAML can't be changed in the app yet.
+const YAML_READ_ONLY: &str = "OpenCollection YAML is read-only in Hermetic for now: you can send and run it, and saving YAML comes next. Edit the .yml file in Bruno or a text editor.";
+
+/// Opens the Bruno collection holding `path` (its folder, or any folder
+/// or file in it).
+#[tauri::command]
+fn open_collection(path: String) -> Result<Collection, String> {
+    let root = bruno::find_root(Path::new(&path)).ok_or_else(|| {
+        format!("{path} is not a Bruno collection: there's no bruno.json or opencollection.yml in it or above it")
+    })?;
+    let tree = bruno::tree(&root).map_err(|e| one_line(&format!("{e:#}")))?;
+    // Loading checks every file; a collection with a broken file still
+    // opens, with the problem as a note.
+    let (vars, envs, notes) = match bruno::load(&root) {
+        Ok(file) => (
+            file.vars.keys().cloned().collect(),
+            file.env
+                .iter()
+                .map(|(name, vars)| (name.clone(), vars.keys().cloned().collect()))
+                .collect(),
+            file.notes,
+        ),
+        Err(e) => (
+            Vec::new(),
+            BTreeMap::new(),
+            vec![one_line(&format!("{e:#}"))],
+        ),
+    };
+    Ok(Collection {
+        branch: git_branch(&root.join(bruno::MARKER)),
+        yaml: bruno::is_yaml_collection(&root),
+        root,
+        tree,
+        envs,
+        vars,
+        notes,
+    })
+}
+
+/// A Bruno request opened in the editor.
+#[derive(Debug, Serialize)]
+struct BruOpened {
+    request: BruRequest,
+    /// What Hermetic can't run yet in this request.
+    notes: Vec<String>,
+    /// Why it can't be saved, if it can't.
+    read_only: Option<&'static str>,
+}
+
+#[tauri::command]
+fn open_bru(path: String) -> Result<BruOpened, String> {
+    let file = bruno::read(Path::new(&path)).map_err(|e| one_line(&format!("{e:#}")))?;
+    let stem = Path::new(&path)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let notes = bruno::load(Path::new(&path))
+        .map(|f| {
+            f.tests
+                .into_iter()
+                .flat_map(|t| t.notes)
+                .chain(f.notes)
+                .collect()
+        })
+        .unwrap_or_else(|e| vec![one_line(&format!("{e:#}"))]);
+    Ok(BruOpened {
+        request: BruRequest::read(&file, &stem),
+        notes,
+        read_only: is_bru(&path).not().then_some(YAML_READ_ONLY),
+    })
+}
+
+/// The `.bru` file with the editor's request put into it.
+fn bru_with(path: &str, request: &BruRequest) -> Result<(String, BruFile), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+    // A .yml request is read as the .bru it stands for.
+    let mut file = bruno::read(Path::new(path)).map_err(|e| one_line(&format!("{e:#}")))?;
+    request.apply(&mut file);
+    Ok((text, file))
+}
+
+fn is_bru(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|e| e == "bru")
+}
+
+/// Saves a request into its `.bru` file, changing only what changed.
+#[tauri::command]
+fn save_bru(path: String, request: BruRequest) -> Result<(), String> {
+    if !is_bru(&path) {
+        return Err(YAML_READ_ONLY.into());
+    }
+    let (old, file) = bru_with(&path, &request)?;
+    let new = file.to_bru();
+    if new != old {
+        write_atomically(Path::new(&path), &new)?;
+    }
+    Ok(())
+}
+
+/// Writes a file whole or not at all: a temporary file, then a rename.
+fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("hermetic-tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("could not save {}: {e}", path.display()))
+}
+
+/// The edited (maybe unsaved) request, ready to send, and its variables.
+fn bru_request(
+    path: &str,
+    request: &BruRequest,
+    env: Option<&str>,
+    saved: &Vars,
+) -> Result<(hermetic::testfile::TestCase, Vars), String> {
+    let (_, file) = bru_with(path, request)?;
+    let loaded =
+        bruno::load_edited(Path::new(path), &file).map_err(|e| one_line(&format!("{e:#}")))?;
+    let mut vars = loaded.vars.clone();
+    vars.extend(loaded.overrides(env, saved).map_err(|e| format!("{e:#}"))?);
+    let case = loaded
+        .tests
+        .into_iter()
+        .next()
+        .ok_or("Hermetic can't send this kind of request yet")?;
+    Ok((case, vars))
+}
+
+#[tauri::command]
+async fn send_bru(
+    path: String,
+    request: BruRequest,
+    env: Option<String>,
+    saved: Vars,
+) -> Result<Exchange, String> {
+    let (case, vars) = bru_request(&path, &request, env.as_deref(), &saved)?;
+    runner::send_one(&test_client()?, &case, &vars)
+        .await
+        .map_err(|e| match e.downcast_ref::<reqwest::Error>() {
+            Some(re) => with_causes(re),
+            None => format!("{e:#}"),
+        })
+}
+
+#[tauri::command]
+fn curl_bru(
+    path: String,
+    request: BruRequest,
+    env: Option<String>,
+    saved: Vars,
+) -> Result<String, String> {
+    let (case, vars) = bru_request(&path, &request, env.as_deref(), &saved)?;
+    let prepared = case
+        .render(&vars)
+        .and_then(|case| runner::prepare(&case))
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(hermetic::curl::to_curl(&prepared))
+}
+
+/// Makes a new request in a collection folder, as Bruno does: a file named
+/// after it, next in the folder's order. Returns its path.
+#[tauri::command]
+fn new_bru(dir: String, name: String) -> Result<String, String> {
+    if bruno::find_root(Path::new(&dir)).is_some_and(|r| bruno::is_yaml_collection(&r)) {
+        return Err(YAML_READ_ONLY.into());
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("give the request a name".into());
+    }
+    // A file name can't hold these on every system.
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if "<>:\"/\\|?*".contains(c) || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let dir = Path::new(&dir);
+    let mut path = dir.join(format!("{stem}.bru"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem} {n}.bru"));
+        n += 1;
+    }
+    let file = BruRequest::new_file(name, bruno::next_seq(dir));
+    std::fs::write(&path, file.to_bru())
+        .map_err(|e| format!("could not create {}: {e}", path.display()))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -691,7 +903,13 @@ pub fn run() {
             new_test_file,
             send_request,
             copy_as_curl,
-            import_curl
+            import_curl,
+            open_collection,
+            open_bru,
+            save_bru,
+            send_bru,
+            curl_bru,
+            new_bru
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hermetic");

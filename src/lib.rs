@@ -4,11 +4,13 @@
 pub mod assert;
 pub mod bru;
 pub mod bruno;
+pub mod bruno_edit;
 pub mod catcher;
 pub mod check;
 pub mod curl;
 pub mod edit;
 pub mod fixture;
+pub mod opencollection;
 pub mod runner;
 pub mod signature;
 pub mod testfile;
