@@ -44,6 +44,8 @@ export interface TestFileInfo {
   name: string;
   /** Its tests' names, in order. */
   tests: string[];
+  /** Its environments' names. */
+  envs: string[];
 }
 
 /** What happened to one test. */
@@ -66,4 +68,80 @@ export interface Tally {
   passed: number;
   failed: number;
   skipped: number;
+}
+
+/** One name = value line: a variable, header, query parameter, check or save. */
+export interface Row {
+  name: string;
+  value: string;
+  /** The value is JSON (a number, true, a list…) rather than text. */
+  json: boolean;
+}
+
+export interface EditEnv {
+  name: string;
+  vars: Row[];
+}
+
+export type BodyKind = "none" | "json" | "text";
+
+/** One request (a `[[test]]`) as the editor shows it. */
+export interface EditTest {
+  /** Its place in the file when read; null for a new one. */
+  orig: number | null;
+  name: string;
+  /** "" means not set: GET, or the recorded method of a replay. */
+  method: string;
+  url: string;
+  query: Row[];
+  headers: Row[];
+  body_kind: BodyKind;
+  body: string;
+  /** Expected status; "" means not checked. */
+  status: string;
+  expect_headers: Row[];
+  body_contains: string;
+  /** JSON Pointer -> expected value. */
+  expect_json: Row[];
+  /** Variable name -> JSON Pointer. */
+  save: Row[];
+  /** Parts the editor leaves as they are, like "webhook". */
+  other: string[];
+}
+
+/** A whole test file as the editor shows it. */
+export interface EditDoc {
+  vars: Row[];
+  envs: EditEnv[];
+  tests: EditTest[];
+}
+
+/** A file opened in the editor. */
+export interface EditorFile {
+  path: string;
+  name: string;
+  doc: EditDoc;
+  /** Why `hermetic test` would not run it as it is. */
+  problem: string | null;
+  /** The git branch of the repository it is in. */
+  branch: string | null;
+}
+
+/** One request sent from the editor, and what came back. */
+export interface Exchange {
+  method: string;
+  url: string;
+  request_headers: [string, string][];
+  request_body: string | null;
+  status: number;
+  /** Like "OK" or "Not Found". */
+  reason: string;
+  headers: [string, string][];
+  body: string;
+  ms: number;
+  /** The checks that failed; empty if all passed. */
+  failures: string[];
+  /** Values `save` picked out of the response. */
+  saved: Record<string, unknown>;
+  notes: string[];
 }

@@ -1,14 +1,17 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { open } from "@tauri-apps/plugin-dialog";
-  import type { Outcome, Tally, TestFileInfo, TestResultEvent } from "./types";
+  import { open, save } from "@tauri-apps/plugin-dialog";
+  import RequestEditor from "./RequestEditor.svelte";
+  import type { EditorFile, Outcome, Tally, TestFileInfo, TestResultEvent } from "./types";
 
   /** A test file in the list, with its last run's results. */
   interface FileState {
     path: string;
     name: string;
     tests: string[];
+    /** Its environments' names. */
+    envs: string[];
     /** One per test: null until it has run. */
     results: (Outcome | null)[];
     running: boolean;
@@ -24,6 +27,14 @@
   const selected = $derived(files.find((f) => f.path === selectedPath) ?? null);
   const anyRunning = $derived(files.some((f) => f.running));
 
+  /** The environment files run (and the editor sends) in; "" for none. Remembered. */
+  let env = $state(localStorage.getItem("testEnv") ?? "");
+  $effect(() => localStorage.setItem("testEnv", env));
+  /** Every environment any listed file has. */
+  const allEnvs = $derived([...new Set(files.flatMap((f) => f.envs))].sort());
+  /** The file open in the editor, if any. */
+  let editing = $state<string | null>(null);
+
   // The list of files is remembered between runs.
   $effect(() => localStorage.setItem("testFiles", JSON.stringify(files.map((f) => f.path))));
 
@@ -32,12 +43,13 @@
     let file = files.find((f) => f.path === path);
     if (!file) {
       const name = path.split(/[\\/]/).pop() ?? path;
-      files.push({ path, name, tests: [], results: [], running: false, tally: null, error: null });
+      files.push({ path, name, tests: [], envs: [], results: [], running: false, tally: null, error: null });
       file = files[files.length - 1];
     }
     try {
-      const info = await invoke<TestFileInfo>("load_test_file", { path });
+      const info = await invoke<TestFileInfo>("load_test_file", { path, env: env || null });
       file.name = info.name;
+      file.envs = info.envs;
       if (info.tests.join("\n") !== file.tests.join("\n")) {
         file.tests = info.tests;
         file.results = info.tests.map(() => null);
@@ -73,13 +85,50 @@
     file.tally = null;
     file.running = true;
     try {
-      file.tally = await invoke<Tally>("run_test_file", { path });
+      file.tally = await invoke<Tally>("run_test_file", { path, env: env || null });
     } catch (e) {
       file.error = String(e);
     } finally {
       file.running = false;
     }
   }
+
+  /** A new test file, saved where the user picks, opened in the editor. */
+  async function create() {
+    const path = await save({
+      title: "New test file",
+      defaultPath: "api.toml",
+      filters: [{ name: "Test files", extensions: ["toml"] }],
+    });
+    if (!path) return;
+    try {
+      const file = await invoke<EditorFile>("new_test_file", { path });
+      await load(file.path);
+      selectedPath = file.path;
+      editing = file.path;
+    } catch (e) {
+      const f = await load(path);
+      f.error = String(e);
+    }
+  }
+
+  async function closeEditor(changed: boolean) {
+    const path = editing;
+    editing = null;
+    if (path && changed) await load(path);
+  }
+
+  // Switching environment checks every file's variables again.
+  let lastEnv = localStorage.getItem("testEnv") ?? "";
+  $effect(() => {
+    if (env === lastEnv) return;
+    lastEnv = env;
+    for (const f of files) {
+      f.tally = null;
+      f.results = f.tests.map(() => null);
+      void load(f.path);
+    }
+  });
 
   async function runAll() {
     for (const file of files) await run(file.path);
@@ -126,12 +175,26 @@
     f.results.reduce((sum, r) => sum + (r && r.kind !== "skipped" ? r.ms : 0), 0);
 </script>
 
-<main class={{ gone: hidden }}>
+{#if editing}
+  <div class={["editing", { gone: hidden }]}>
+    <RequestEditor path={editing} bind:env onclose={closeEditor} />
+  </div>
+{/if}
+<main class={{ gone: hidden || editing !== null }}>
   <section class="list" aria-label="Test files">
     <div class="tools">
-      <button type="button" onclick={add}>Add test files…</button>
+      <button type="button" onclick={add}>Add files…</button>
+      <button type="button" onclick={create}>New file…</button>
       <button type="button" class="primary" onclick={runAll} disabled={files.length === 0 || anyRunning}>Run all</button>
     </div>
+    <label class="env">
+      Environment
+      <select bind:value={env} disabled={anyRunning}>
+        <option value="">None ([vars] only)</option>
+        {#each allEnvs as e (e)}<option value={e}>{e}</option>{/each}
+        {#if env && !allEnvs.includes(env)}<option value={env}>{env}</option>{/if}
+      </select>
+    </label>
     <ul>
       {#each files as f (f.path)}
         <li>
@@ -154,6 +217,7 @@
           <h2>{selected.name}</h2>
           <div class="actions">
             <button type="button" onclick={() => remove(selected.path)} title="Take it off this list (the file stays)">Remove</button>
+            <button type="button" onclick={() => (editing = selected.path)} disabled={selected.running}>Edit</button>
             <button type="button" class="primary" onclick={() => run(selected.path)} disabled={selected.running}>
               {selected.running ? "Running…" : "Run"}
             </button>
@@ -198,7 +262,8 @@
     {:else}
       <div class="empty">
         <h2>Run your test files</h2>
-        <p>Add the <code>.toml</code> test files you run with <code>hermetic test</code>. Each test's result shows up here as soon as it finishes, with what went wrong when one fails.</p>
+        <p>Add the <code>.toml</code> test files you run with <code>hermetic test</code>, or start a new one. Each test's result shows up here as soon as it finishes, with what went wrong when one fails.</p>
+        <p>Open a file with <strong>Edit</strong> to build its requests: method, URL, parameters, headers, body and checks, with environments for each base URL. Send a request to see its response, or paste a curl command to start from.</p>
       </div>
     {/if}
   </section>
@@ -206,10 +271,16 @@
 
 <style>
   main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 340px) 1fr; }
-  main.gone { display: none; }
+  main.gone, .editing.gone { display: none; }
+  .editing { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .env { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  .env select {
+    flex: 1; min-height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--ink); font: inherit;
+  }
   .list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
   .tools { display: flex; gap: 8px; padding: 10px; border-bottom: 1px solid var(--line); }
-  .tools button { flex: 1; }
+  .tools button { flex: 1; padding: 0 8px; white-space: nowrap; }
   ul { list-style: none; margin: 0; padding: 0; }
   .list > ul { overflow: auto; flex: 1; }
   .file {

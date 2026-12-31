@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use axum::http::StatusCode;
-use reqwest::Client;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, Method, Url};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -54,27 +54,40 @@ pub enum Outcome {
     },
 }
 
-/// Runs every test in every file, in order. Returns true if all passed.
-pub async fn run_files(paths: &[PathBuf], cli_vars: &Vars, timeout: Duration) -> Result<bool> {
+/// Runs every test in every file, in order, in environment `env` if one is
+/// given. Returns true if all passed.
+pub async fn run_files(
+    paths: &[PathBuf],
+    env: Option<&str>,
+    cli_vars: &Vars,
+    timeout: Duration,
+) -> Result<bool> {
     // Load and check every file first, so a mistake in one fails before
     // any request is sent.
     let files = paths
         .iter()
         .map(|path| {
             let file = TestFile::load(path)?;
-            file.check_variables(cli_vars)
+            let overrides = file
+                .overrides(env, cli_vars)
+                .and_then(|vars| file.check_variables(&vars).map(|()| vars))
                 .with_context(|| format!("in {}", path.display()))?;
-            Ok((path, file))
+            Ok((path, file, overrides))
         })
         .collect::<Result<Vec<_>>>()?;
+    if let Some(env) = env
+        && files.iter().all(|(_, file, _)| file.env.is_empty())
+    {
+        anyhow::bail!("--env {env}: none of the files has environments ([env.NAME] tables)");
+    }
 
     let client = Client::builder().timeout(timeout).build()?;
     let mut out = io::stdout();
     let mut total = Tally::default();
 
-    for (path, file) in &files {
+    for (path, file, overrides) in &files {
         writeln!(out, "{}", path.display())?;
-        let tally = run_file(&client, file, cli_vars, &mut out).await?;
+        let tally = run_file(&client, file, overrides, &mut out).await?;
         total.passed += tally.passed;
         total.failed += tally.failed;
         total.skipped += tally.skipped;
@@ -121,8 +134,9 @@ fn print_result(out: &mut impl Write, result: &TestResult) -> Result<()> {
 
 /// Runs one file's tests in order, handing saved variables forward, and
 /// hands each result to `on_result` as soon as it is known: the CLI prints
-/// it, the desktop app sends it to the window. The caller checks the file's
-/// variables first (`TestFile::check_variables`).
+/// it, the desktop app sends it to the window. `cli_vars` are the values
+/// that replace `[vars]` (`TestFile::overrides`: environment and --var);
+/// the caller checks the file's variables first (`TestFile::check_variables`).
 pub async fn run_file_with(
     client: &Client,
     file: &TestFile,
@@ -298,8 +312,27 @@ fn save(save: &BTreeMap<String, String>, response: &Response) -> Result<Vars, St
         .collect()
 }
 
+/// A request ready to go: exactly what will be sent.
+#[derive(Debug)]
+pub struct Prepared {
+    pub method: Method,
+    pub url: Url,
+    pub headers: HeaderMap,
+    pub body: Option<Vec<u8>>,
+}
+
 /// Sends one test's request and collects the response.
 async fn execute(client: &Client, case: &TestCase) -> Result<Response> {
+    send(client, prepare(case)?).await
+}
+
+/// Works out the request a test (with its placeholders filled in) sends:
+/// method, URL with its query, headers, body, signature.
+pub fn prepare(case: &TestCase) -> Result<Prepared> {
+    let mut url = Url::parse(&case.url).with_context(|| format!("bad URL {:?}", case.url))?;
+    if !case.query.is_empty() {
+        url.query_pairs_mut().extend_pairs(&case.query);
+    }
     // Work out the exact bytes to send first: a signature has to cover them.
     let mut headers = match &case.replayed {
         Some(fixture) => fixture.replay_headers()?,
@@ -324,9 +357,19 @@ async fn execute(client: &Client, case: &TestCase) -> Result<Response> {
         let bytes = body.as_deref().unwrap_or_default();
         signature::sign_into(&mut headers, sign.scheme, &sign.secret()?, bytes)?;
     }
+    Ok(Prepared {
+        method: case.method()?,
+        url,
+        headers,
+        body,
+    })
+}
 
-    let mut request = client.request(case.method()?, &case.url).headers(headers);
-    if let Some(body) = body {
+async fn send(client: &Client, prepared: Prepared) -> Result<Response> {
+    let mut request = client
+        .request(prepared.method, prepared.url)
+        .headers(prepared.headers);
+    if let Some(body) = prepared.body {
         request = request.body(body);
     }
     let response = request.send().await.context("request failed")?;
@@ -341,6 +384,91 @@ async fn execute(client: &Client, case: &TestCase) -> Result<Response> {
         headers,
         body,
     })
+}
+
+/// One request sent on its own (the app's Send button): what went out,
+/// what came back, and how it measured up against the test's checks.
+#[derive(Debug, Serialize)]
+pub struct Exchange {
+    pub method: String,
+    pub url: String,
+    pub request_headers: Vec<(String, String)>,
+    pub request_body: Option<String>,
+    pub status: u16,
+    /// Like "OK" or "Not Found" ("" for a status without a standard name).
+    pub reason: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    pub ms: u64,
+    /// The test's checks that failed; empty if they all passed.
+    pub failures: Vec<String>,
+    /// Values its `save` picked out of the response.
+    pub saved: BTreeMap<String, Value>,
+    /// Things worth knowing, like a webhook that was not waited for.
+    pub notes: Vec<String>,
+}
+
+/// Sends one test's request with these variables and checks the response.
+/// Err means there was no response at all (or the test can't be sent).
+pub async fn send_one(client: &Client, case: &TestCase, vars: &Vars) -> Result<Exchange> {
+    let case = case.render(vars)?;
+    let prepared = prepare(&case)?;
+    let method = prepared.method.to_string();
+    let url = prepared.url.to_string();
+    let request_headers = header_pairs(&prepared.headers);
+    let request_body = prepared
+        .body
+        .as_deref()
+        .map(|b| String::from_utf8_lossy(b).into_owned());
+    let started = Instant::now();
+    let response = send(client, prepared).await?;
+    let ms = started.elapsed().as_millis() as u64;
+
+    let mut failures = check(&case.expect, &response);
+    let saved = match save(&case.save, &response) {
+        Ok(saved) => saved.into_iter().collect(),
+        Err(failure) => {
+            failures.push(failure);
+            BTreeMap::new()
+        }
+    };
+    let mut notes = Vec::new();
+    if let Some(webhook) = &case.webhook {
+        notes.push(format!(
+            "This test also waits for a {}: run the whole file to check it.",
+            webhook.describe()
+        ));
+    }
+    Ok(Exchange {
+        method,
+        url,
+        request_headers,
+        request_body,
+        status: response.status,
+        reason: reqwest::StatusCode::from_u16(response.status)
+            .ok()
+            .and_then(|s| s.canonical_reason())
+            .unwrap_or_default()
+            .to_string(),
+        headers: header_pairs(&response.headers),
+        body: response.body,
+        ms,
+        failures,
+        saved,
+        notes,
+    })
+}
+
+fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -395,6 +523,87 @@ mod tests {
             .await
             .unwrap();
         (tally, String::from_utf8(out).unwrap())
+    }
+
+    #[tokio::test]
+    async fn environments_pick_the_base_url_and_paths_join_it() {
+        let url = serve(echo_path).await;
+        let file = TestFile::parse(&format!(
+            r#"
+            [vars]
+            base_url = "http://wrong.invalid"
+            [env.local]
+            base_url = "{url}/v1/"
+            [[test]]
+            name = "user"
+            url = "/users/7"
+            query = {{ fields = "name email", page = "{{{{page}}}}" }}
+            [test.expect]
+            json = {{ "/path" = "/v1/users/7?fields=name+email&page=2" }}
+            "#
+        ))
+        .unwrap();
+        let cli = Vars::from([("page".to_string(), Value::from(2))]);
+        let overrides = file.overrides(Some("local"), &cli).unwrap();
+        file.check_variables(&overrides).unwrap();
+        let mut out = Vec::new();
+        let tally = run_file(&Client::new(), &file, &overrides, &mut out)
+            .await
+            .unwrap();
+        assert_eq!(tally.passed, 1, "{}", String::from_utf8_lossy(&out));
+
+        let err = format!("{:#}", file.overrides(Some("prod"), &cli).unwrap_err());
+        assert!(
+            err.contains("no environment \"prod\" (this file has: local)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_path_without_base_url_is_explained_before_running() {
+        let file = TestFile::parse("[[test]]\nname = \"t\"\nurl = \"/health\"").unwrap();
+        let err = format!("{:#}", file.check_variables(&Vars::new()).unwrap_err());
+        assert!(err.contains("set base_url"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn send_one_shows_the_request_the_response_and_the_checks() {
+        let url = serve(echo_path).await;
+        let case = one_test(
+            r#"
+            [[test]]
+            name = "create"
+            method = "post"
+            url = "/things"
+            headers = { x-trace = "{{trace}}" }
+            json = { n = 1 }
+            save = { thing_id = "/id", missing = "/nope" }
+            [test.expect]
+            status = 201
+            "#,
+        );
+        let vars = Vars::from([
+            ("base_url".to_string(), Value::from(url.clone())),
+            ("trace".to_string(), Value::from("t-1")),
+        ]);
+        let exchange = send_one(&Client::new(), &case, &vars).await.unwrap();
+        assert_eq!(exchange.method, "POST");
+        assert_eq!(exchange.url, format!("{url}/things"));
+        assert!(
+            exchange
+                .request_headers
+                .contains(&("x-trace".into(), "t-1".into()))
+        );
+        assert_eq!(exchange.request_body.as_deref(), Some(r#"{"n":1}"#));
+        assert_eq!(exchange.status, 200);
+        assert_eq!(
+            exchange.failures,
+            [
+                "status: expected 201, got 200",
+                "save missing: /nope not found in response"
+            ]
+        );
+        assert!(exchange.body.contains("/things"));
     }
 
     #[tokio::test]

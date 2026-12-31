@@ -1450,6 +1450,8 @@ dependencies = [
  "sha2",
  "tokio",
  "toml",
+ "toml_edit",
+ "url",
 ]
 
 [[package]]
@@ -3976,6 +3978,7 @@ dependencies = [
  "indexmap 2.15.0",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

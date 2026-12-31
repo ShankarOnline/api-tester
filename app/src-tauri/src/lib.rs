@@ -10,8 +10,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use hermetic::catcher::{self, Captured};
+use hermetic::edit::{self, EditDoc, EditTest};
 use hermetic::fixture::Fixture;
-use hermetic::runner::{self, Tally, TestResult};
+use hermetic::runner::{self, Exchange, Tally, TestResult};
 use hermetic::signature::Scheme;
 use hermetic::testfile::TestFile;
 use hermetic::vars::Vars;
@@ -406,26 +407,32 @@ struct TestFileInfo {
     path: String,
     name: String,
     tests: Vec<String>,
+    /// Its environments' names.
+    envs: Vec<String>,
 }
 
 /// Reads a test file, without running it.
 #[tauri::command]
-fn load_test_file(path: String) -> Result<TestFileInfo, String> {
-    let file = load_tests(&path)?;
+fn load_test_file(path: String, env: Option<String>) -> Result<TestFileInfo, String> {
+    let (file, _) = load_tests(&path, env.as_deref())?;
     Ok(TestFileInfo {
         name: file_name(Path::new(&path)),
         tests: file.tests.iter().map(|test| test.name.clone()).collect(),
+        envs: file.env.keys().cloned().collect(),
         path,
     })
 }
 
-/// Loads a test file and checks its variables are all set, as
-/// `hermetic test` does before sending anything.
-fn load_tests(path: &str) -> Result<TestFile, String> {
+/// Loads a test file and checks its variables are all set in environment
+/// `env`, as `hermetic test` does before sending anything. Also returns
+/// the values that replace its [vars] (the environment's).
+fn load_tests(path: &str, env: Option<&str>) -> Result<(TestFile, Vars), String> {
     let file = TestFile::load(Path::new(path)).map_err(|e| one_line(&format!("{e:#}")))?;
-    file.check_variables(&Vars::new())
+    let overrides = file
+        .overrides(env, &Vars::new())
+        .and_then(|vars| file.check_variables(&vars).map(|()| vars))
         .map_err(|e| format!("{e:#}"))?;
-    Ok(file)
+    Ok((file, overrides))
 }
 
 /// One test's result, with the file it belongs to.
@@ -439,13 +446,10 @@ struct FileResult<'a> {
 /// Runs a test file, sending each result to the window as a "test-result"
 /// event as soon as it is known. Returns the totals.
 #[tauri::command]
-async fn run_test_file(app: AppHandle, path: String) -> Result<Tally, String> {
-    let file = load_tests(&path)?;
-    let client = reqwest::Client::builder()
-        .timeout(TEST_TIMEOUT)
-        .build()
-        .map_err(|e| e.to_string())?;
-    runner::run_file_with(&client, &file, &Vars::new(), |result| {
+async fn run_test_file(app: AppHandle, path: String, env: Option<String>) -> Result<Tally, String> {
+    let (file, overrides) = load_tests(&path, env.as_deref())?;
+    let client = test_client()?;
+    runner::run_file_with(&client, &file, &overrides, |result| {
         // If the window has gone there is no one to tell: carry on.
         let _ = app.emit(
             "test-result",
@@ -458,6 +462,213 @@ async fn run_test_file(app: AppHandle, path: String) -> Result<Tally, String> {
     })
     .await
     .map_err(|e| one_line(&format!("{e:#}")))
+}
+
+fn test_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(TEST_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// A test file opened in the editor.
+#[derive(Debug, Serialize)]
+struct EditorFile {
+    path: String,
+    name: String,
+    doc: EditDoc,
+    /// Why `hermetic test` would not run it as it is, if it wouldn't.
+    problem: Option<String>,
+    /// The git branch of the repository the file is in, if it is in one.
+    branch: Option<String>,
+}
+
+/// The current branch of the git repository holding `path`, read from
+/// `.git/HEAD` (no git program needed): "main", or a short commit id when
+/// no branch is checked out.
+fn git_branch(path: &Path) -> Option<String> {
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        let git = d.join(".git");
+        // A worktree or submodule has a .git file pointing at the real one.
+        let git_dir = if git.is_dir() {
+            Some(git)
+        } else if git.is_file() {
+            std::fs::read_to_string(&git)
+                .ok()
+                .and_then(|t| t.strip_prefix("gitdir:").map(|p| d.join(p.trim())))
+        } else {
+            None
+        };
+        if let Some(git_dir) = git_dir {
+            let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+            let head = head.trim();
+            return Some(match head.strip_prefix("ref: refs/heads/") {
+                Some(branch) => branch.to_string(),
+                None => head.chars().take(7).collect(),
+            });
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+/// Opens a test file in the editor. It only has to be valid TOML: a file
+/// with a mistake opens, with the mistake shown, so it can be fixed.
+#[tauri::command]
+fn open_editor(path: String) -> Result<EditorFile, String> {
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("could not read {path}: {e}"))?;
+    let doc = edit::read(&text).map_err(|e| format!("{e:#}"))?;
+    let problem = TestFile::load(Path::new(&path))
+        .err()
+        .map(|e| one_line(&format!("{e:#}")));
+    Ok(EditorFile {
+        name: file_name(Path::new(&path)),
+        branch: git_branch(Path::new(&path)),
+        path,
+        doc,
+        problem,
+    })
+}
+
+/// The file's text with the editor's changes, checked: it must still be a
+/// test file `hermetic test` can load.
+fn edited(path: &str, doc: &EditDoc) -> Result<(String, TestFile), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("could not read {path}: {e}")),
+    };
+    let new = edit::apply(&text, doc).map_err(|e| format!("{e:#}"))?;
+    let dir = Path::new(path).parent().unwrap_or(Path::new(""));
+    let file = TestFile::parse_in(&new, dir).map_err(|e| one_line(&format!("{e:#}")))?;
+    Ok((new, file))
+}
+
+/// Saves the editor's changes into the file, keeping its comments and the
+/// parts the editor doesn't show. Nothing is written if the result would
+/// not load. Returns what (if anything) would stop it running, like a
+/// variable that isn't set.
+#[tauri::command]
+fn save_editor(path: String, doc: EditDoc) -> Result<Option<String>, String> {
+    let (text, file) = edited(&path, &doc)?;
+    // Write a new file and rename it over the old one, so a crash can't
+    // leave half a file.
+    let tmp = PathBuf::from(format!("{path}.hermetic-tmp"));
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| format!("could not save {path}: {e}"))?;
+    Ok(file
+        .check_variables(&Vars::new())
+        .err()
+        .map(|e| format!("{e:#}")))
+}
+
+/// Makes a new test file with a starting point: a base URL, a local
+/// environment and one request.
+#[tauri::command]
+fn new_test_file(path: String) -> Result<EditorFile, String> {
+    if Path::new(&path).exists() {
+        return open_editor(path);
+    }
+    let row = |name: &str, value: &str| edit::Row {
+        name: name.into(),
+        value: value.into(),
+        json: false,
+    };
+    let doc = EditDoc {
+        vars: vec![row("base_url", "https://api.example.com")],
+        envs: vec![edit::EditEnv {
+            name: "local".into(),
+            vars: vec![row("base_url", "http://localhost:3000")],
+        }],
+        tests: vec![EditTest {
+            name: "health check".into(),
+            url: "/health".into(),
+            status: "200".into(),
+            ..EditTest::default()
+        }],
+    };
+    let text = edit::apply("", &doc).map_err(|e| format!("{e:#}"))?;
+    let text = format!(
+        "# Hermetic test file: run it with `hermetic test {}`\n\n{text}",
+        file_name(Path::new(&path))
+    );
+    std::fs::write(&path, text).map_err(|e| format!("could not create {path}: {e}"))?;
+    open_editor(path)
+}
+
+/// One request from the editor (unsaved changes included), with its
+/// variables filled in: the file's [vars], the environment's, then values
+/// saved by earlier requests in this session.
+fn editor_request(
+    path: &str,
+    doc: &EditDoc,
+    index: usize,
+    env: Option<&str>,
+    saved: &Vars,
+) -> Result<(hermetic::testfile::TestCase, Vars), String> {
+    let (_, file) = edited(path, doc)?;
+    let mut vars = file.vars.clone();
+    vars.extend(file.overrides(env, saved).map_err(|e| format!("{e:#}"))?);
+    let case = file
+        .tests
+        .get(index)
+        .cloned()
+        .ok_or("that request is not in the file")?;
+    Ok((case, vars))
+}
+
+/// Sends one request from the editor and checks the response.
+#[tauri::command]
+async fn send_request(
+    path: String,
+    doc: EditDoc,
+    index: usize,
+    env: Option<String>,
+    saved: Vars,
+) -> Result<Exchange, String> {
+    let (case, vars) = editor_request(&path, &doc, index, env.as_deref(), &saved)?;
+    runner::send_one(&test_client()?, &case, &vars)
+        .await
+        .map_err(|e| {
+            let text = format!("{e:#}");
+            // reqwest's errors say the most at the end of their chain.
+            match e.downcast_ref::<reqwest::Error>() {
+                Some(re) => with_causes(re),
+                None => text,
+            }
+        })
+}
+
+/// One request from the editor as a curl command, variables filled in.
+#[tauri::command]
+fn copy_as_curl(
+    path: String,
+    doc: EditDoc,
+    index: usize,
+    env: Option<String>,
+    saved: Vars,
+) -> Result<String, String> {
+    let (case, vars) = editor_request(&path, &doc, index, env.as_deref(), &saved)?;
+    let prepared = case
+        .render(&vars)
+        .and_then(|case| runner::prepare(&case))
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(hermetic::curl::to_curl(&prepared))
+}
+
+/// A new request from a pasted curl command.
+#[tauri::command]
+fn import_curl(command: String) -> Result<EditTest, String> {
+    let curl = hermetic::curl::parse(&command).map_err(|e| format!("{e:#}"))?;
+    let path = reqwest::Url::parse(&curl.url)
+        .map(|u| u.path().to_string())
+        .unwrap_or_default();
+    Ok(edit::test_from_curl(
+        &format!("{} {path}", curl.method),
+        &curl,
+    ))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -474,7 +685,13 @@ pub fn run() {
             close_fixtures,
             replay,
             load_test_file,
-            run_test_file
+            run_test_file,
+            open_editor,
+            save_editor,
+            new_test_file,
+            send_request,
+            copy_as_curl,
+            import_curl
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hermetic");
@@ -594,7 +811,7 @@ mod tests {
             "[vars]\nbase = \"http://x\"\n[[test]]\nname = \"one\"\nurl = \"{{base}}/1\"\n[[test]]\nname = \"two\"\nurl = \"{{base}}/2\"\n",
         )
         .unwrap();
-        let info = load_test_file(good.display().to_string()).unwrap();
+        let info = load_test_file(good.display().to_string(), None).unwrap();
         assert_eq!(
             (info.name.as_str(), info.tests),
             ("api.toml", vec!["one".to_string(), "two".to_string()])
@@ -602,12 +819,12 @@ mod tests {
 
         let unset = dir.join("unset.toml");
         std::fs::write(&unset, "[[test]]\nname = \"x\"\nurl = \"{{nowhere}}/\"\n").unwrap();
-        let err = load_test_file(unset.display().to_string()).unwrap_err();
+        let err = load_test_file(unset.display().to_string(), None).unwrap_err();
         assert!(err.contains("nowhere"), "{err}");
 
         let broken = dir.join("broken.toml");
         std::fs::write(&broken, "[[test]]\nname = ").unwrap();
-        let err = load_test_file(broken.display().to_string()).unwrap_err();
+        let err = load_test_file(broken.display().to_string(), None).unwrap_err();
         assert!(!err.contains('\n'), "one line: {err}");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -637,6 +854,68 @@ mod tests {
                 "outcome": { "kind": "failed", "ms": 5, "failures": ["status: expected 200, got 500"] }
             })
         );
+    }
+
+    #[test]
+    fn the_editor_creates_edits_and_saves_a_file_keeping_its_comments() {
+        let dir = std::env::temp_dir().join(format!("hermetic-editor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("api.toml").display().to_string();
+
+        let opened = new_test_file(path.clone()).unwrap();
+        assert_eq!(opened.problem, None);
+        assert_eq!(opened.doc.envs[0].name, "local");
+        let info = load_test_file(path.clone(), Some("local".into())).unwrap();
+        assert_eq!(info.envs, ["local"]);
+
+        let mut doc = opened.doc;
+        doc.tests.push(
+            import_curl("curl -X POST 'https://e.com/users?x=1' -d '{\"a\":1}'".into()).unwrap(),
+        );
+        assert_eq!(doc.tests[1].name, "POST /users");
+        doc.tests[0].url = "/users/{{user_id}}".into();
+        // Saved, but `user_id` is set nowhere: that is reported, not refused.
+        let warning = save_editor(path.clone(), doc.clone()).unwrap().unwrap();
+        assert!(warning.contains("user_id"), "{warning}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# Hermetic test file"), "{text}");
+
+        let curl = copy_as_curl(
+            path.clone(),
+            doc.clone(),
+            0,
+            Some("local".into()),
+            Vars::from([("user_id".to_string(), serde_json::json!(7))]),
+        )
+        .unwrap();
+        assert_eq!(curl, "curl http://localhost:3000/users/7");
+
+        // A change that would break the file is refused and nothing is written.
+        doc.tests[0].status = "999".into();
+        assert!(
+            save_editor(path.clone(), doc)
+                .unwrap_err()
+                .contains("100 to 599")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_the_git_branch_without_git() {
+        let dir = std::env::temp_dir().join(format!("hermetic-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(dir.join("api/users")).unwrap();
+        let file = dir.join("api/users/get.toml");
+        // A .git folder without HEAD yet: no branch to show.
+        assert_eq!(git_branch(&file), None);
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/feature/login\n").unwrap();
+        assert_eq!(git_branch(&file).as_deref(), Some("feature/login"));
+        std::fs::write(dir.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(git_branch(&file).as_deref(), Some("0123456"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

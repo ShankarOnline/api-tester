@@ -83,7 +83,12 @@ struct TestArgs {
     #[arg(required = true)]
     files: Vec<PathBuf>,
 
-    /// Set a variable, overriding [vars] in the files. Repeat for more.
+    /// Run in this environment: its [env.NAME] table replaces values in
+    /// [vars] (base_url, for one).
+    #[arg(long, value_name = "NAME")]
+    env: Option<String>,
+
+    /// Set a variable, overriding [vars] and the environment. Repeat for more.
     #[arg(long = "var", value_name = "NAME=VALUE", value_parser = vars::parse_cli_var)]
     vars: Vec<(String, serde_json::Value)>,
 
@@ -122,6 +127,7 @@ async fn main() -> Result<ExitCode> {
         // Exit code 1 when any test fails, so scripts and CI can tell.
         Command::Test(args) => runner::run_files(
             &args.files,
+            args.env.as_deref(),
             &args.vars.into_iter().collect(),
             Duration::from_secs(args.timeout),
         )

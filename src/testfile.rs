@@ -21,6 +21,11 @@ pub struct TestFile {
     /// Variables every test in this file can use as `{{name}}`.
     #[serde(default)]
     pub vars: Vars,
+    /// Environments, like `[env.staging]`: variables that replace `[vars]`
+    /// when the file is run with `--env staging` (or picked in the app).
+    /// Each one usually sets its own `base_url`.
+    #[serde(default)]
+    pub env: BTreeMap<String, Vars>,
     /// Where the webhook catcher listens; see `catcher_config`.
     catcher: Option<CatcherConfig>,
     #[serde(rename = "test", default)]
@@ -135,7 +140,11 @@ pub struct TestCase {
     pub name: String,
     /// GET if left out, or the recorded method when replaying.
     method: Option<String>,
+    /// A full URL, or a path like "/users/1" that is added to `{{base_url}}`.
     pub url: String,
+    /// Query parameters, added to the URL (and encoded) when it is sent.
+    #[serde(default)]
+    pub query: BTreeMap<String, String>,
     /// A fixture file (from `catch --record`) to send instead of `body` or
     /// `json`, relative to the test file. Its body is sent exactly as
     /// recorded: placeholders in it are not filled in, as that would break
@@ -199,6 +208,12 @@ impl TestFile {
         for name in file.vars.keys() {
             check_name(name).context("in [vars]")?;
         }
+        for (env, vars) in &file.env {
+            check_env_name(env)?;
+            for name in vars.keys() {
+                check_name(name).with_context(|| format!("in [env.{env}]"))?;
+            }
+        }
         for case in &mut file.tests {
             case.load_replay(dir)
                 .and_then(|()| case.validate())
@@ -217,6 +232,25 @@ impl TestFile {
         }
     }
 
+    /// The variables that replace `[vars]` for one run: the environment's
+    /// (if one is picked), then `--var` values over them. A file without
+    /// environments runs with any `env`, so a folder of files can share one
+    /// `--env`; a file that has environments, but not this one, is an error.
+    pub fn overrides(&self, env: Option<&str>, cli_vars: &Vars) -> Result<Vars> {
+        let mut vars = match env {
+            Some(name) if !self.env.is_empty() => match self.env.get(name) {
+                Some(vars) => vars.clone(),
+                None => bail!(
+                    "no environment {name:?} (this file has: {})",
+                    self.env.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            },
+            _ => Vars::new(),
+        };
+        vars.extend(cli_vars.clone());
+        Ok(vars)
+    }
+
     /// Makes sure every `{{name}}` refers to a variable that exists by the
     /// time its test runs: from `[vars]`, `--var`, `{{catcher}}`, or an earlier
     /// test's `save`.
@@ -233,6 +267,14 @@ impl TestFile {
         for case in &self.tests {
             for name in case.variables_used() {
                 if !known.contains(name.as_str()) {
+                    if name == BASE_URL_VAR && case.url.starts_with('/') {
+                        bail!(
+                            "test {:?} has the path {:?} as its URL: set base_url in [vars] \
+                             or an [env.NAME] table, or use --var base_url=...",
+                            case.name,
+                            case.url
+                        );
+                    }
                     bail!(
                         "test {:?} uses {{{{{name}}}}}, which is not set by [vars], \
                          --var or the save of an earlier test",
@@ -258,6 +300,21 @@ impl TestFile {
 
 /// The variable holding the catcher's URL, like "http://127.0.0.1:41234".
 pub const CATCHER_VAR: &str = "catcher";
+
+/// The variable a URL like "/users/1" is added to.
+pub const BASE_URL_VAR: &str = "base_url";
+
+/// Environment names: letters, digits, `_` and `-` (like "local", "pre-prod").
+fn check_env_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        bail!("bad environment name {name:?}: use letters, digits, _ and -");
+    }
+    Ok(())
+}
 
 fn check_name(name: &str) -> Result<()> {
     if !vars::is_valid_name(name) {
@@ -319,6 +376,9 @@ impl TestCase {
     fn each_template(&mut self, f: &mut dyn FnMut(Template<'_>) -> Result<()>) -> Result<()> {
         use Template::{Json, Text};
         f(Text(&mut self.url))?;
+        for value in self.query.values_mut() {
+            f(Text(value))?;
+        }
         for value in self.headers.values_mut() {
             f(Text(value))?;
         }
@@ -365,6 +425,9 @@ impl TestCase {
             }
             Ok(())
         });
+        if self.url.starts_with('/') {
+            names.insert(BASE_URL_VAR.to_string());
+        }
         names
     }
 
@@ -378,6 +441,13 @@ impl TestCase {
             }
             Ok(())
         })?;
+        if case.url.starts_with('/') {
+            let base =
+                vars::render(&format!("{{{{{BASE_URL_VAR}}}}}"), vars).with_context(|| {
+                    format!("the URL {:?} is a path, but base_url is not set", case.url)
+                })?;
+            case.url = format!("{}{}", base.trim_end_matches('/'), case.url);
+        }
         Ok(case)
     }
 }

@@ -3,6 +3,8 @@
 
 pub mod catcher;
 pub mod check;
+pub mod curl;
+pub mod edit;
 pub mod fixture;
 pub mod runner;
 pub mod signature;
