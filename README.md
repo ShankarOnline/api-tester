@@ -102,7 +102,7 @@ OpenCollection YAML: `hermetic test my-api --env Local` runs the collection
 in `my-api` (environments, inherited headers, auth and variables, and its
 `assert` blocks). In the app, the **Collections** screen opens one as a
 folder tree with Bruno's request tabs, and saves edits back to the `.bru`
-files. See [docs/bruno.md](docs/bruno.md) for what runs today.
+or `.yml` files. See [docs/bruno.md](docs/bruno.md) for what runs today.
 
 ## Build from source
 

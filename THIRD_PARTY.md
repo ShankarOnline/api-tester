@@ -15,7 +15,8 @@ licence notices are kept here and at the top of each ported file.
 | `src/assert.rs` | `packages/bruno-js/src/runtime/assert-runtime.js` and `packages/bruno-js/src/utils.js`: assertion operators and how values are read |
 | `src/bruno.rs` | Bruno's collection layout and rules (`bruno.json`, `collection.bru`, `folder.bru`, `environments/`, `.env`, inherited headers, auth and variables) |
 | `src/bruno_edit.rs` | `packages/bruno-lang/v2/src/jsonToBru.js`: which blocks a request has and the order Bruno writes them in |
-| `src/opencollection.rs` | `packages/bruno-filestore/src/formats/yml` (`parseItem.ts`, `parseFolder.ts`, `parseCollection.ts`, `parseEnvironment.ts`, `items/`, `common/`): reading OpenCollection YAML |
+| `src/opencollection.rs` | `packages/bruno-filestore/src/formats/yml` (`parseItem.ts`, `parseFolder.ts`, `parseCollection.ts`, `parseEnvironment.ts`, `items/`, `common/`, and the `stringify*.ts` files): reading and writing OpenCollection YAML |
+| `src/yaml_out.rs` | `packages/bruno-filestore/src/formats/yml/utils.ts` (`stringifyYml`): YAML written as Bruno writes it, following the defaults of the [`yaml`](https://github.com/eemeli/yaml) package (ISC License) |
 
 ```text
 MIT License
@@ -39,4 +40,27 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## yaml
+
+<https://github.com/eemeli/yaml>: `src/yaml_out.rs` follows how this
+package writes strings (when text may be plain, how it is quoted, and `|`
+blocks), including its plain-text test pattern, so Hermetic writes YAML as
+Bruno does.
+
+```text
+Copyright Eemeli Aro <eemeli@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
 ```

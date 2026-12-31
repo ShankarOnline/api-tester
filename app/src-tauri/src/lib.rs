@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::net::{IpAddr, SocketAddr};
-use std::ops::Not;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -16,6 +15,7 @@ use hermetic::bruno_edit::BruRequest;
 use hermetic::catcher::{self, Captured};
 use hermetic::edit::{self, EditDoc, EditTest};
 use hermetic::fixture::Fixture;
+use hermetic::opencollection;
 use hermetic::runner::{self, Exchange, Tally, TestResult};
 use hermetic::signature::Scheme;
 use hermetic::testfile::TestFile;
@@ -687,12 +687,9 @@ struct Collection {
     vars: Vec<String>,
     /// What can't run yet.
     notes: Vec<String>,
-    /// OpenCollection YAML: read-only in the app for now.
+    /// OpenCollection YAML rather than .bru files.
     yaml: bool,
 }
-
-/// Why OpenCollection YAML can't be changed in the app yet.
-const YAML_READ_ONLY: &str = "OpenCollection YAML is read-only in Hermetic for now: you can send and run it, and saving YAML comes next. Edit the .yml file in Bruno or a text editor.";
 
 /// Opens the Bruno collection holding `path` (its folder, or any folder
 /// or file in it).
@@ -736,8 +733,6 @@ struct BruOpened {
     request: BruRequest,
     /// What Hermetic can't run yet in this request.
     notes: Vec<String>,
-    /// Why it can't be saved, if it can't.
-    read_only: Option<&'static str>,
 }
 
 #[tauri::command]
@@ -759,7 +754,6 @@ fn open_bru(path: String) -> Result<BruOpened, String> {
     Ok(BruOpened {
         request: BruRequest::read(&file, &stem),
         notes,
-        read_only: is_bru(&path).not().then_some(YAML_READ_ONLY),
     })
 }
 
@@ -780,7 +774,15 @@ fn is_bru(path: &str) -> bool {
 #[tauri::command]
 fn save_bru(path: String, request: BruRequest) -> Result<(), String> {
     if !is_bru(&path) {
-        return Err(YAML_READ_ONLY.into());
+        // OpenCollection YAML: only the parts that changed are rewritten.
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("could not read {path}: {e}"))?;
+        let saved =
+            opencollection::apply(&text, &request).map_err(|e| one_line(&format!("{e:#}")))?;
+        if let Some(new) = saved {
+            write_atomically(Path::new(&path), &new)?;
+        }
+        return Ok(());
     }
     let (old, file) = bru_with(&path, &request)?;
     let new = file.to_bru();
@@ -852,9 +854,9 @@ fn curl_bru(
 /// after it, next in the folder's order. Returns its path.
 #[tauri::command]
 fn new_bru(dir: String, name: String) -> Result<String, String> {
-    if bruno::find_root(Path::new(&dir)).is_some_and(|r| bruno::is_yaml_collection(&r)) {
-        return Err(YAML_READ_ONLY.into());
-    }
+    // A request in the collection's own format.
+    let yaml = bruno::find_root(Path::new(&dir)).is_some_and(|r| bruno::is_yaml_collection(&r));
+    let ext = if yaml { "yml" } else { "bru" };
     let name = name.trim();
     if name.is_empty() {
         return Err("give the request a name".into());
@@ -871,15 +873,19 @@ fn new_bru(dir: String, name: String) -> Result<String, String> {
         })
         .collect();
     let dir = Path::new(&dir);
-    let mut path = dir.join(format!("{stem}.bru"));
+    let mut path = dir.join(format!("{stem}.{ext}"));
     let mut n = 2;
     while path.exists() {
-        path = dir.join(format!("{stem} {n}.bru"));
+        path = dir.join(format!("{stem} {n}.{ext}"));
         n += 1;
     }
-    let file = BruRequest::new_file(name, bruno::next_seq(dir));
-    std::fs::write(&path, file.to_bru())
-        .map_err(|e| format!("could not create {}: {e}", path.display()))?;
+    let seq = bruno::next_seq(dir);
+    let text = if yaml {
+        opencollection::new_request(name, seq)
+    } else {
+        BruRequest::new_file(name, seq).to_bru()
+    };
+    std::fs::write(&path, text).map_err(|e| format!("could not create {}: {e}", path.display()))?;
     Ok(path.to_string_lossy().into_owned())
 }
 

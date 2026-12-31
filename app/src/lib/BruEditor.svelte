@@ -34,7 +34,6 @@
 
   let req = $state<BruRequest | null>(null);
   let notes = $state<string[]>([]);
-  let readOnly = $state<string | null>(null);
   let loadError = $state<string | null>(null);
   let savedSnapshot = $state("");
   let tab = $state<"params" | "body" | "headers" | "auth" | "vars" | "assert" | "script" | "tests" | "docs">("params");
@@ -51,7 +50,6 @@
       const opened = await invoke<BruOpened>("open_bru", { path });
       req = opened.request;
       notes = opened.notes;
-      readOnly = opened.read_only;
       savedSnapshot = JSON.stringify(req);
       lastUrl = req.url;
       lastParams = JSON.stringify(req.params);
@@ -64,10 +62,6 @@
 
   export async function save(): Promise<boolean> {
     if (!req) return false;
-    if (readOnly) {
-      onmessage(readOnly, true);
-      return false;
-    }
     try {
       await invoke("save_bru", { path, request: req });
       savedSnapshot = JSON.stringify(req);
@@ -230,13 +224,8 @@
     <div class="title-row">
       <input class="name" bind:value={req.name} aria-label="Request name" placeholder="Request name" />
       {#if dirty}<span class="dirty" title="Unsaved changes">●</span>{/if}
-      {#if readOnly}
-        <span class="readonly" title={readOnly}>YAML · read-only</span>
-      {:else}
-        <button type="button" class="primary" onclick={save} disabled={!dirty} title="Save (Ctrl+S)">Save</button>
-      {/if}
+      <button type="button" class="primary" onclick={save} disabled={!dirty} title="Save (Ctrl+S)">Save</button>
     </div>
-    {#if readOnly}<p class="ro-note">{readOnly} Changes here are used when you send, and not saved.</p>{/if}
     {#if notes.length}
       <ul class="notes" aria-label="Not run yet">{#each notes as n, i (i)}<li>{n}</li>{/each}</ul>
     {/if}
@@ -375,8 +364,6 @@
   .name { flex: 1; min-width: 0; border-color: transparent; background: none; font-size: 15px; font-weight: 600; padding: 0 6px; }
   .name:hover, .name:focus { border-color: var(--line); }
   .dirty { color: var(--accent); font-size: 12px; }
-  .readonly { padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
-  .ro-note { margin: 6px 4px 0; font-size: 12.5px; color: var(--muted); }
   .notes { margin: 6px 0 0; padding: 6px 10px 6px 26px; border-radius: 8px; background: var(--tint); color: var(--muted); font-size: 12.5px; }
   .urlbar {
     display: flex; align-items: center; margin-top: 8px; padding: 2px 2px 2px 4px;

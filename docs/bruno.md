@@ -30,14 +30,18 @@ request's method, the git branch, and an environment picker.
 - **Send** (Ctrl + Enter) sends it with everything it inherits. Values a
   response saves (`vars:post-response`) are used by the next requests you
   send, as in a run.
-- **Save** (Ctrl + S) writes the `.bru` file in place and changes only
-  the parts you changed: the rest of the file stays byte for byte as it
-  was, so diffs in git stay small, and Bruno reads it as before.
+- **Save** (Ctrl + S) writes the request's file in place and changes
+  only the parts you changed, so diffs in git stay small and Bruno reads
+  it as before. A `.bru` file keeps the rest byte for byte. An
+  OpenCollection `.yml` file is written the way Bruno writes YAML, keeping
+  what the editor doesn't show (descriptions, settings, examples, typed
+  variables); a file written by hand may get Bruno's spacing and quoting
+  the first time, as it would when saved from Bruno.
 - **+** on a folder makes a new request there, named and numbered as
   Bruno does; **▶** runs the folder (or the whole collection).
 
-OpenCollection YAML collections open, send and run the same way, but are
-read-only in the app for now: saving YAML comes next.
+OpenCollection YAML collections work the same way, and **+** makes new
+requests as `.yml` files there.
 
 ## What runs
 
@@ -76,12 +80,14 @@ and request kinds below that it can't run yet, and runs everything else:
   in files: give them with `--var name=value`, or use
   `{{process.env.NAME}}` and a `.env` file that git ignores.
 - Proxy and client-certificate settings in `bruno.json`.
-- Saving OpenCollection YAML from the app (it opens, sends and runs).
+- Editing folder and collection settings (`folder.bru`, `collection.bru`,
+  `folder.yml`, `opencollection.yml`) in the app: edit them in a text
+  editor or Bruno for now.
 
 Hermetic's variable names follow Bruno's: letters, digits, `_`, `-` and `.`.
 
 ## Credit
 
 Hermetic's `.bru` reader and writer, its OpenCollection YAML reader and
-its assertions are ported from Bruno's source (MIT License); see
+writer, and its assertions are ported from Bruno's source (MIT License); see
 [THIRD_PARTY.md](../THIRD_PARTY.md).

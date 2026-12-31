@@ -237,10 +237,8 @@
       </button>
     {/if}
     <span class="row-actions">
-      {#if !collection?.yaml}
-        <button type="button" class="mini" title={`New request in ${node.name}`} aria-label={`New request in ${node.name}`}
-          onclick={() => { adding = adding === node.path ? null : node.path; prompt_name = ""; }}>+</button>
-      {/if}
+      <button type="button" class="mini" title={`New request in ${node.name}`} aria-label={`New request in ${node.name}`}
+        onclick={() => { adding = adding === node.path ? null : node.path; prompt_name = ""; }}>+</button>
       <button type="button" class="mini" title={`Run every request in ${root ? "the collection" : node.name}`} aria-label={`Run ${node.name}`}
         disabled={running} onclick={() => runFolder(node)}>▶</button>
     </span>

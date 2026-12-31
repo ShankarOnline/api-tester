@@ -56,9 +56,10 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       kept in step with the URL, Body, Headers, Auth, Vars, Assert, Script,
       Tests, Docs), send, run a folder, new requests, and saving back to
       `.bru` changing only what was edited
-- [x] **OpenCollection YAML collections** read, sent and run, in the CLI
-      and the app (all of Bruno's e2e YAML fixtures read); saving YAML is
-      still to do
+- [x] **OpenCollection YAML collections** read, sent, run and saved, in
+      the CLI and the app: saving rewrites only what changed and writes YAML
+      the way Bruno does (all 575 of Bruno's e2e YAML fixtures read back the
+      same; every request in them saves and reads back as saved)
 - [ ] **Collection formats, all native and equal**: Bruno `.bru` files,
       OpenCollection YAML, Hermetic `.toml`, and REST Client `.http` files,
       each read and written, so a Bruno or REST Client repo opens in

@@ -4,8 +4,9 @@
 //!
 //! Each file is read into the same [`BruFile`] a `.bru` file gives, so the
 //! rest of Hermetic (running, the app's tree and editor) works the same for
-//! both formats. Writing YAML back comes later; for now these files are
-//! read-only in the app.
+//! both formats. Saving ([`apply`]) rewrites only the parts of a request
+//! that changed and writes YAML the way Bruno does (see
+//! [`crate::yaml_out`]), keeping what the editor doesn't show.
 //!
 //! What maps to what follows Bruno's own reader
 //! (<https://github.com/usebruno/bruno>, packages/bruno-filestore/src/formats/yml),
@@ -365,10 +366,491 @@ pub fn collection_name(text_in: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+// ---- Saving ----------------------------------------------------------
+
+use crate::bruno_edit::{BruRequest, Kv};
+use serde_json::Map;
+
+/// Puts `value` at `key`: in place if the key is there, otherwise after the
+/// last key that comes before it in `order` (Bruno's order).
+fn set_key(map: &mut Map<String, Value>, key: &str, value: Value, order: &[&str]) {
+    if let Some(slot) = map.get_mut(key) {
+        *slot = value;
+        return;
+    }
+    let rank = |k: &str| order.iter().position(|o| *o == k).unwrap_or(order.len());
+    let mine = rank(key);
+    let mut entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+    let at = entries
+        .iter()
+        .rposition(|(k, _)| rank(k) <= mine)
+        .map_or(0, |i| i + 1);
+    entries.insert(at, (key.to_string(), value));
+    map.extend(entries);
+}
+
+fn remove_key(map: &mut Map<String, Value>, key: &str) {
+    if map.contains_key(key) {
+        let entries: Vec<(String, Value)> = std::mem::take(map)
+            .into_iter()
+            .filter(|(k, _)| k != key)
+            .collect();
+        map.extend(entries);
+    }
+}
+
+/// Sets a key, or removes it when `value` is None.
+fn put(map: &mut Map<String, Value>, key: &str, value: Option<Value>, order: &[&str]) {
+    match value {
+        Some(v) => set_key(map, key, v, order),
+        None => remove_key(map, key),
+    }
+}
+
+fn object(value: &mut Value) -> &mut Map<String, Value> {
+    if !value.is_object() {
+        *value = Value::Object(Map::new());
+    }
+    value.as_object_mut().expect("just made an object")
+}
+
+/// A sub-object of `map`, made (in Bruno's order) if missing.
+fn child<'a>(
+    map: &'a mut Map<String, Value>,
+    key: &str,
+    order: &[&str],
+) -> &'a mut Map<String, Value> {
+    if !map.get(key).is_some_and(Value::is_object) {
+        set_key(map, key, Value::Object(Map::new()), order);
+    }
+    object(map.get_mut(key).expect("just set"))
+}
+
+const TOP: &[&str] = &[
+    "info",
+    "http",
+    "graphql",
+    "grpc",
+    "websocket",
+    "runtime",
+    "settings",
+    "examples",
+    "docs",
+];
+const HTTP: &[&str] = &["method", "url", "headers", "params", "body", "auth"];
+const RUNTIME: &[&str] = &["variables", "scripts", "assertions", "actions"];
+
+/// Rows as a list of `{name, value, ...}`, keeping what else each row had
+/// (a description, a type) from the row of the same name it was.
+fn rows_value(
+    rows: &[Kv],
+    old: Option<&Value>,
+    extra: &[(&str, &str)],
+    same: impl Fn(&Value) -> bool,
+) -> Option<Value> {
+    let old: Vec<&Value> = list(old).iter().filter(|v| same(v)).collect();
+    let mut used = vec![false; old.len()];
+    let items: Vec<Value> = rows
+        .iter()
+        .filter(|r| !(r.name.is_empty() && r.value.is_empty()))
+        .map(|row| {
+            let found = (0..old.len()).find(|&i| !used[i] && text(old[i].get("name")) == row.name);
+            let mut item = match found {
+                Some(i) => {
+                    used[i] = true;
+                    old[i].as_object().cloned().unwrap_or_default()
+                }
+                None => Map::new(),
+            };
+            let mut fresh = Map::new();
+            fresh.insert("name".into(), Value::from(row.name.as_str()));
+            fresh.insert("value".into(), Value::from(row.value.as_str()));
+            for (k, v) in extra {
+                fresh.insert((*k).into(), Value::from(*v));
+            }
+            for (k, v) in item.iter() {
+                if !fresh.contains_key(k) && k != "disabled" {
+                    fresh.insert(k.clone(), v.clone());
+                }
+            }
+            if !row.enabled {
+                fresh.insert("disabled".into(), Value::Bool(true));
+            }
+            item.clear();
+            Value::Object(fresh)
+        })
+        .collect();
+    (!items.is_empty()).then_some(Value::Array(items))
+}
+
+/// Bruno's split of an assertion's "operator value".
+fn split_assertion(text_in: &str) -> (String, Option<String>) {
+    const UNARY: [&str; 12] = [
+        "isEmpty",
+        "isNotEmpty",
+        "isNull",
+        "isUndefined",
+        "isDefined",
+        "isTruthy",
+        "isFalsy",
+        "isJson",
+        "isNumber",
+        "isString",
+        "isBoolean",
+        "isArray",
+    ];
+    const BINARY: [&str; 16] = [
+        "eq",
+        "neq",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "in",
+        "notIn",
+        "contains",
+        "notContains",
+        "length",
+        "matches",
+        "notMatches",
+        "startsWith",
+        "endsWith",
+        "between",
+    ];
+    if text_in.is_empty() {
+        return ("eq".into(), Some(String::new()));
+    }
+    let trimmed = text_in.trim();
+    let (first, rest) = trimmed.split_once(' ').unwrap_or((trimmed, ""));
+    if UNARY.contains(&first) {
+        (first.into(), None)
+    } else if BINARY.contains(&first) {
+        (first.into(), Some(rest.into()))
+    } else {
+        ("eq".into(), Some(text_in.into()))
+    }
+}
+
+fn auth_value(mode: &str, rows: &[Kv], old: Option<&Value>) -> Option<Value> {
+    let field = |name: &str| {
+        rows.iter()
+            .find(|r| r.name == name)
+            .map(|r| r.value.clone())
+            .unwrap_or_default()
+    };
+    let mut map = match old {
+        Some(Value::Object(o)) if text(o.get("type")) == mode => o.clone(),
+        _ => Map::new(),
+    };
+    match mode {
+        "none" => return None,
+        "inherit" => return Some(Value::from("inherit")),
+        "apikey" => {
+            map.insert("type".into(), "apikey".into());
+            map.insert("key".into(), field("key").into());
+            map.insert("value".into(), field("value").into());
+            let placement = if field("placement") == "queryparams" {
+                "query"
+            } else {
+                "header"
+            };
+            map.insert("placement".into(), placement.into());
+        }
+        _ => {
+            map.insert("type".into(), mode.into());
+            for row in rows {
+                map.insert(row.name.clone(), row.value.clone().into());
+            }
+        }
+    }
+    // `type` first, as Bruno writes it.
+    let mut out = Map::new();
+    out.insert("type".into(), mode.into());
+    out.extend(map.into_iter().filter(|(k, _)| k != "type"));
+    Some(Value::Object(out))
+}
+
+/// Puts the editor's request into an OpenCollection request file. Only the
+/// parts that changed are rewritten; the rest (descriptions, settings,
+/// examples, typed variables) stays as it was. None when nothing changed.
+pub fn apply(text_in: &str, new: &BruRequest) -> Result<Option<String>> {
+    let mut doc = parse_yaml(text_in)?;
+    let old = BruRequest::read(&to_bru(text_in)?, &new.name);
+    if old == *new {
+        return Ok(None);
+    }
+    let kind = text(get(&doc, &["info", "type"]));
+    let kind = if kind.is_empty() {
+        "http".to_string()
+    } else {
+        kind
+    };
+    if kind != "http" && kind != "graphql" {
+        bail!("Hermetic can't save {kind} requests yet");
+    }
+    let root = object(&mut doc);
+
+    if old.name != new.name {
+        child(root, "info", TOP).insert("name".into(), new.name.clone().into());
+    }
+
+    let http = child(root, &kind, TOP);
+    if old.method != new.method {
+        set_key(http, "method", new.method.to_uppercase().into(), HTTP);
+    }
+    if old.url != new.url {
+        set_key(http, "url", new.url.clone().into(), HTTP);
+    }
+    if old.params != new.params || old.path_params != new.path_params {
+        let param_type =
+            |v: &Value, t: &str| v.get("type").and_then(Value::as_str).unwrap_or("query") == t;
+        let query = rows_value(&new.params, http.get("params"), &[("type", "query")], |v| {
+            param_type(v, "query")
+        });
+        let path = rows_value(
+            &new.path_params,
+            http.get("params"),
+            &[("type", "path")],
+            |v| param_type(v, "path"),
+        );
+        let all: Vec<Value> = [query, path]
+            .into_iter()
+            .flatten()
+            .flat_map(|v| v.as_array().cloned().unwrap_or_default())
+            .collect();
+        put(
+            http,
+            "params",
+            (!all.is_empty()).then_some(Value::Array(all)),
+            HTTP,
+        );
+    }
+    if old.headers != new.headers {
+        let headers = rows_value(&new.headers, http.get("headers"), &[], |_| true);
+        put(http, "headers", headers, HTTP);
+    }
+    let body_changed = old.body_mode != new.body_mode
+        || old.body != new.body
+        || old.graphql_vars != new.graphql_vars
+        || old.form != new.form;
+    if body_changed {
+        let old_body = http.get("body").cloned();
+        let body = match new.body_mode.as_str() {
+            "none" => None,
+            "json" | "text" | "xml" | "sparql" => {
+                let mut b = Map::new();
+                b.insert("type".into(), new.body_mode.clone().into());
+                b.insert("data".into(), new.body.clone().into());
+                Some(Value::Object(b))
+            }
+            "formUrlEncoded" => {
+                let mut b = Map::new();
+                b.insert("type".into(), "form-urlencoded".into());
+                let old_data = old_body.as_ref().and_then(|b| b.get("data"));
+                if let Some(data) = rows_value(&new.form, old_data, &[], |_| true) {
+                    b.insert("data".into(), data);
+                }
+                Some(Value::Object(b))
+            }
+            "graphql" => {
+                let mut b = old_body
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                b.insert("query".into(), new.body.clone().into());
+                b.insert("variables".into(), new.graphql_vars.clone().into());
+                Some(Value::Object(b))
+            }
+            // Modes the editor doesn't change (multipart, file): as they were.
+            _ => old_body,
+        };
+        put(http, "body", body, HTTP);
+    }
+    if old.auth_mode != new.auth_mode || old.auth != new.auth {
+        let auth = auth_value(&new.auth_mode, &new.auth, http.get("auth"));
+        put(http, "auth", auth, HTTP);
+    }
+
+    let runtime_changed = old.vars_pre != new.vars_pre
+        || old.vars_post != new.vars_post
+        || old.asserts != new.asserts
+        || old.script_pre != new.script_pre
+        || old.script_post != new.script_post
+        || old.tests != new.tests;
+    if runtime_changed {
+        let runtime = child(root, "runtime", TOP);
+        if old.vars_pre != new.vars_pre {
+            let old_vars: Vec<Value> = list(runtime.get("variables")).to_vec();
+            let vars =
+                rows_value(&new.vars_pre, runtime.get("variables"), &[], |_| true).map(|v| {
+                    // A typed value ({ type, data }) stays typed.
+                    let items =
+                        v.as_array()
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|mut item| {
+                                let name = text(item.get("name"));
+                                let typed = old_vars
+                                    .iter()
+                                    .find(|o| text(o.get("name")) == name)
+                                    .and_then(|o| o.get("value"))
+                                    .filter(|ov| {
+                                        ov.get("type").is_some() && ov.get("data").is_some()
+                                    })
+                                    .cloned();
+                                if let (Some(mut typed), Some(map)) = (typed, item.as_object_mut())
+                                {
+                                    typed["data"] = map.get("value").cloned().unwrap_or_default();
+                                    map.insert("value".into(), typed);
+                                }
+                                item
+                            });
+                    Value::Array(items.collect())
+                });
+            put(runtime, "variables", vars, RUNTIME);
+        }
+        if old.script_pre != new.script_pre
+            || old.script_post != new.script_post
+            || old.tests != new.tests
+        {
+            let others: Vec<Value> = list(runtime.get("scripts"))
+                .iter()
+                .filter(|s| {
+                    !matches!(
+                        s.get("type").and_then(Value::as_str),
+                        Some("before-request" | "after-response" | "tests")
+                    )
+                })
+                .cloned()
+                .collect();
+            let script = |t: &str, code: &str| {
+                (!code.is_empty()).then(|| serde_json::json!({ "type": t, "code": code }))
+            };
+            let scripts: Vec<Value> = script("before-request", &new.script_pre)
+                .into_iter()
+                .chain(script("after-response", &new.script_post))
+                .chain(others)
+                .chain(script("tests", &new.tests))
+                .collect();
+            put(
+                runtime,
+                "scripts",
+                (!scripts.is_empty()).then_some(Value::Array(scripts)),
+                RUNTIME,
+            );
+        }
+        if old.asserts != new.asserts {
+            let olds: Vec<Value> = list(runtime.get("assertions")).to_vec();
+            let items: Vec<Value> = new
+                .asserts
+                .iter()
+                .filter(|a| !(a.name.is_empty() && a.value.is_empty()))
+                .map(|a| {
+                    let (operator, value) = split_assertion(&a.value);
+                    let mut m = Map::new();
+                    m.insert("expression".into(), a.name.clone().into());
+                    m.insert("operator".into(), operator.into());
+                    if let Some(v) = value {
+                        m.insert("value".into(), v.into());
+                    }
+                    if let Some(d) = olds
+                        .iter()
+                        .find(|o| text(o.get("expression")) == a.name)
+                        .and_then(|o| o.get("description"))
+                    {
+                        m.insert("description".into(), d.clone());
+                    }
+                    if !a.enabled {
+                        m.insert("disabled".into(), Value::Bool(true));
+                    }
+                    Value::Object(m)
+                })
+                .collect();
+            put(
+                runtime,
+                "assertions",
+                (!items.is_empty()).then_some(Value::Array(items)),
+                RUNTIME,
+            );
+        }
+        if old.vars_post != new.vars_post {
+            let is_set = |a: &Value| {
+                a.get("type").and_then(Value::as_str) == Some("set-variable")
+                    && a.get("phase").and_then(Value::as_str) == Some("after-response")
+            };
+            let olds: Vec<Value> = list(runtime.get("actions"))
+                .iter()
+                .filter(|a| is_set(a))
+                .cloned()
+                .collect();
+            let others: Vec<Value> = list(runtime.get("actions"))
+                .iter()
+                .filter(|a| !is_set(a))
+                .cloned()
+                .collect();
+            let mut items: Vec<Value> = new
+                .vars_post
+                .iter()
+                .filter(|v| !(v.name.is_empty() && v.value.is_empty()))
+                .map(|v| {
+                    let mut action = olds
+                        .iter()
+                        .find(|o| text(get(o, &["variable", "name"])) == v.name)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            serde_json::json!({
+                                "type": "set-variable",
+                                "phase": "after-response",
+                                "selector": { "expression": "", "method": "jsonq" },
+                                "variable": { "name": v.name, "scope": "runtime" }
+                            })
+                        });
+                    action["selector"]["expression"] = v.value.clone().into();
+                    let map = object(&mut action);
+                    remove_key(map, "disabled");
+                    if !v.enabled {
+                        map.insert("disabled".into(), Value::Bool(true));
+                    }
+                    action
+                })
+                .collect();
+            items.extend(others);
+            put(
+                runtime,
+                "actions",
+                (!items.is_empty()).then_some(Value::Array(items)),
+                RUNTIME,
+            );
+        }
+        if runtime.is_empty() {
+            remove_key(root, "runtime");
+        }
+    }
+
+    if old.docs != new.docs {
+        put(
+            root,
+            "docs",
+            (!new.docs.trim().is_empty()).then(|| new.docs.clone().into()),
+            TOP,
+        );
+    }
+    Ok(Some(crate::yaml_out::to_string(&doc)))
+}
+
+/// A new request file, as Bruno creates one.
+pub fn new_request(name: &str, seq: u32) -> String {
+    crate::yaml_out::to_string(&serde_json::json!({
+        "info": { "name": name, "type": "http", "seq": seq },
+        "http": { "method": "GET", "url": "", "auth": "inherit" }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bruno_edit::BruRequest;
 
     const REQUEST: &str = r#"
 info:
@@ -511,6 +993,148 @@ docs: Makes a user.
         let ws = to_bru("info:\n  name: S\n  type: websocket\n").unwrap();
         assert!(ws.block("ws").is_some());
         assert!(to_bru("- a\n- b\n").is_err());
+    }
+
+    #[test]
+    fn saving_unchanged_writes_nothing() {
+        let r = BruRequest::read(&to_bru(REQUEST).unwrap(), "x");
+        assert_eq!(apply(REQUEST, &r).unwrap(), None);
+    }
+
+    #[test]
+    fn saving_changes_only_what_changed() {
+        let mut r = BruRequest::read(&to_bru(REQUEST).unwrap(), "x");
+        r.method = "put".into();
+        r.params[1].enabled = true;
+        r.headers.push(Kv {
+            name: "x-new".into(),
+            value: "1".into(),
+            enabled: false,
+        });
+        r.asserts[1].value = "isString".into();
+        r.vars_post[0].value = "res.body.user.id".into();
+        r.docs.clear();
+        let out = apply(REQUEST, &r).unwrap().unwrap();
+        // It reads back as what was saved.
+        assert_eq!(BruRequest::read(&to_bru(&out).unwrap(), "x"), r, "{out}");
+        assert!(out.contains("method: PUT"), "{out}");
+        assert!(
+            out.contains("    - name: x-new\n      value: \"1\"\n      disabled: true\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("    - expression: res.body.id\n      operator: isString\n"),
+            "{out}"
+        );
+        // The action keeps its method and scope; only the expression changed.
+        assert!(out.contains("selector:\n        expression: res.body.user.id\n        method: jsonq\n      variable:\n        name: user_id\n        scope: runtime\n"), "{out}");
+        // The typed variable stays typed.
+        assert!(
+            out.contains("value:\n        type: number\n        data: \"3\""),
+            "{out}"
+        );
+        assert!(!out.contains("docs:"), "{out}");
+    }
+
+    #[test]
+    fn a_new_request_is_what_bruno_writes() {
+        let text = new_request("Health", 3);
+        assert_eq!(
+            text,
+            "info:\n  name: Health\n  type: http\n  seq: 3\n\nhttp:\n  method: GET\n  url: \"\"\n  auth: inherit\n"
+        );
+        let mut r = BruRequest::read(&to_bru(&text).unwrap(), "x");
+        r.url = "{{host}}/health".into();
+        r.asserts.push(Kv {
+            name: "res.status".into(),
+            value: "eq 200".into(),
+            enabled: true,
+        });
+        let out = apply(&text, &r).unwrap().unwrap();
+        assert_eq!(
+            out,
+            "info:\n  name: Health\n  type: http\n  seq: 3\n\nhttp:\n  method: GET\n  url: \"{{host}}/health\"\n  auth: inherit\n\nruntime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n"
+        );
+    }
+
+    #[test]
+    fn switching_body_and_auth() {
+        let mut r = BruRequest::read(&to_bru(REQUEST).unwrap(), "x");
+        r.body_mode = "formUrlEncoded".into();
+        r.form = vec![Kv {
+            name: "a".into(),
+            value: "1".into(),
+            enabled: true,
+        }];
+        r.auth_mode = "apikey".into();
+        r.auth = vec![
+            Kv {
+                name: "key".into(),
+                value: "x-key".into(),
+                enabled: true,
+            },
+            Kv {
+                name: "value".into(),
+                value: "{{k}}".into(),
+                enabled: true,
+            },
+            Kv {
+                name: "placement".into(),
+                value: "queryparams".into(),
+                enabled: true,
+            },
+        ];
+        let out = apply(REQUEST, &r).unwrap().unwrap();
+        assert!(out.contains("  body:\n    type: form-urlencoded\n    data:\n      - name: a\n        value: \"1\"\n"), "{out}");
+        assert!(out.contains("  auth:\n    type: apikey\n    key: x-key\n    value: \"{{k}}\"\n    placement: query\n"), "{out}");
+        // One body per request in YAML: the JSON text is gone.
+        r.body.clear();
+        assert_eq!(BruRequest::read(&to_bru(&out).unwrap(), "x"), r);
+    }
+
+    /// Every request in Bruno's YAML fixtures: saving it unchanged writes
+    /// nothing, and saving a change reads back as what was saved.
+    #[test]
+    fn bruno_e2e_requests_save() {
+        let Ok(root) = std::env::var("BRUNO_E2E") else {
+            return;
+        };
+        let mut dirs = vec![std::path::PathBuf::from(root)];
+        let mut count = 0;
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if !is_yaml(&path) || !path.components().any(|c| c.as_os_str() == "fixtures") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let Ok(doc) = parse_yaml(&text) else { continue };
+                if !matches!(
+                    get(&doc, &["info", "type"]).and_then(Value::as_str),
+                    Some("http" | "graphql")
+                ) {
+                    continue;
+                }
+                let r = BruRequest::read(&to_bru(&text).unwrap(), "x");
+                assert_eq!(apply(&text, &r).unwrap(), None, "{}", path.display());
+                let mut changed = r.clone();
+                changed.url.push_str("/more");
+                changed.headers.push(Kv {
+                    name: "x-hermetic".into(),
+                    value: "1".into(),
+                    enabled: true,
+                });
+                let out = apply(&text, &changed).unwrap().unwrap();
+                let back = BruRequest::read(&to_bru(&out).unwrap(), "x");
+                assert_eq!(back, changed, "{}\n{out}", path.display());
+                count += 1;
+            }
+        }
+        assert!(count > 100, "{count}");
     }
 
     /// Every OpenCollection YAML file in Bruno's end-to-end tests reads.

@@ -179,8 +179,6 @@ export interface BruRequest {
 export interface BruOpened {
   request: BruRequest;
   notes: string[];
-  /** Why it can't be saved (OpenCollection YAML, for now). */
-  read_only: string | null;
 }
 
 /** A folder or request in a Bruno collection. */
@@ -200,6 +198,6 @@ export interface Collection {
   envs: Record<string, string[]>;
   vars: string[];
   notes: string[];
-  /** OpenCollection YAML: read-only in the app for now. */
+  /** OpenCollection YAML rather than .bru files. */
   yaml: boolean;
 }
