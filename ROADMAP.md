@@ -27,7 +27,7 @@ notarized on macOS)
 - [x] Releases for Windows, macOS (universal) and Linux x64/ARM64, including
       Raspberry Pi; the website at toggleminds.com/hermetic
 
-**Next release (v0.2), already on `main`**
+**v0.2: the request editor and environments** (released)
 
 - [x] Request editor laid out like Bruno: requests in a sidebar; method, URL
       with highlighted variables and Send; Params, Body, Headers, Checks and

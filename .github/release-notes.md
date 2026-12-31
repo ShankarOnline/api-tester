@@ -1,6 +1,8 @@
 A preview of **Hermetic**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Formats may still change; feedback is welcome.
 
-**Desktop app:** catch webhooks on your machine and inspect them, save them as fixtures, replay them (as recorded or re-signed for Stripe, GitHub or Shopify), open folders of fixtures, and run test files with live results.
+**New in 0.2:** a **request editor** in the app, laid out like Bruno: requests in a sidebar, method and URL with highlighted `{{variables}}`, tabs for query parameters, body, headers, checks and saved values, and the response with status, time, size and line-numbered JSON. **Environments** (`[env.NAME]`, `--env` on the CLI) with their own `base_url`, so `url = "/users"` works; `query` tables; paste a **curl** command as a request or copy one out. Saving keeps your file's comments and layout. The whole file format is in [docs/test-files.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/test-files.md).
+
+**Desktop app:** edit and send requests, catch webhooks on your machine and inspect them, save them as fixtures, replay them (as recorded or re-signed for Stripe, GitHub or Shopify), open folders of fixtures, and run test files in an environment with live results.
 
 **CLI:** `send`, `test`, `catch` (`--record`) and `replay` (`--sign`). See the [README](https://github.com/ShankarOnline/hermetic#readme) and `samples/`.
 
