@@ -17,6 +17,7 @@ pub mod fixture;
 pub mod http_edit;
 pub mod http_file;
 pub mod import;
+pub mod import_more;
 pub mod mock;
 pub mod openapi;
 pub mod opencollection;

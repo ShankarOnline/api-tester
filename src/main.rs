@@ -64,8 +64,9 @@ struct MockArgs {
 
 #[derive(Args)]
 struct ImportArgs {
-    /// A Postman collection (v2.0 or v2.1) or an OpenAPI 3 file (JSON or
-    /// YAML), and any Postman environment files to bring with it.
+    /// A Postman (v2.0, v2.1), Insomnia (v4, v5) or Hoppscotch collection,
+    /// a HAR file, or an OpenAPI 3 file (JSON or YAML), and any Postman or
+    /// Hoppscotch environment files to bring with it.
     #[arg(required = true)]
     files: Vec<PathBuf>,
 
@@ -366,16 +367,15 @@ fn import_files(args: ImportArgs) -> Result<()> {
     let mut envs = Vec::new();
     for path in &args.files {
         let (kind, doc) = import::read(path)?;
-        let made = match kind {
-            import::Kind::PostmanEnvironment => {
-                envs.push(import::postman_environment(&doc));
-                continue;
-            }
-            import::Kind::PostmanCollection => import::postman(&doc),
-            import::Kind::OpenApi => import::openapi(&doc),
-        };
+        if import::is_environment(&kind) {
+            envs.extend(import::environments(&kind, &doc));
+            continue;
+        }
+        let made = import::collection(&kind, &doc, path)?;
         if collection.is_some() {
-            anyhow::bail!("give one collection or OpenAPI file at a time (and any environments)");
+            anyhow::bail!(
+                "give one collection, HAR or OpenAPI file at a time (and any environments)"
+            );
         }
         collection = Some(made);
     }

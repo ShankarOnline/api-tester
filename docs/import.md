@@ -1,13 +1,16 @@
-# Importing from Postman and OpenAPI
+# Importing from Postman, Insomnia, Hoppscotch, HAR and OpenAPI
 
-`hermetic import` turns a Postman collection or an OpenAPI description
-into a Bruno collection: a folder of `.bru` files that Hermetic runs and
-edits, and that Bruno opens too.
+`hermetic import` turns a Postman, Insomnia or Hoppscotch collection, a
+HAR file or an OpenAPI description into a Bruno collection: a folder of
+`.bru` files that Hermetic runs and edits, and that Bruno opens too.
 
 ```sh
 hermetic import "Shop.postman_collection.json" --to shop/
 hermetic import Shop.postman_collection.json Local.postman_environment.json --to shop/
 hermetic import openapi.yaml --to petstore/
+hermetic import Insomnia_2027-01-01.yaml --to shop/
+hermetic import hoppscotch-collections.json hoppscotch-environments.json --to shop/
+hermetic import checkout.har --to checkout/
 hermetic import Staging.postman_environment.json --to shop/   # add an environment later
 ```
 
@@ -39,6 +42,58 @@ the collection in `{"collection": ...}`):
 - **Collection variables** become the collection's variables.
 - **Environments** (`.postman_environment.json`, given alongside the
   collection or on their own later) become `environments/NAME.bru`.
+
+## Insomnia
+
+Exports from Insomnia as v5 YAML (Insomnia 11 and later) or v4 JSON:
+
+- **Folders** become folders, with their environment as folder variables,
+  and their headers, auth and scripts.
+- **Requests**: method, URL, query parameters, path parameters, headers
+  and descriptions. Bodies: JSON, XML, text, form URL-encoded, multipart
+  (text fields) and GraphQL with its variables.
+- **Variables**: `{{ _.name }}` becomes `{{name}}`. Template tags
+  (`{% ... %}`, like `{% response ... %}` or `{% uuid %}`) only Insomnia
+  runs: they're kept as text and listed, to replace with a variable or a
+  script.
+- **Auth**: Basic, Bearer, API key, Digest, AWS IAM and OAuth 2.
+- **Environments**: the base environment's values under each
+  sub-environment's, one environment each; nested values are flattened
+  as Bruno does (`user.name`, `user.roles[0]`).
+- **Scripts** are kept as they are: Insomnia's `insomnia.*` API follows
+  Postman's, and Hermetic runs it the same way (`insomnia.test`,
+  `insomnia.expect`, `insomnia.environment`, `insomnia.response`).
+
+## Hoppscotch
+
+A collection exported from Hoppscotch (one, or all of them: each becomes
+a folder), and environment exports given with it or on their own later:
+
+- `<<name>>` variables become `{{name}}`.
+- Folders, requests, query parameters, headers, request variables, JSON,
+  XML, text, form and multipart bodies, and auth (Basic, Bearer, API key,
+  Digest, AWS Signature, OAuth 2), on the collection, folders and requests.
+- Scripts (`pw.*`) are kept as they are but don't run: rewrite them with
+  `bru` or `pm` (the import says so).
+
+## HAR
+
+A HAR file is a record of the requests a browser made (in the developer
+tools' Network tab, *Save all as HAR*) or a proxy saw. Importing one turns
+what a web app does into requests to edit and test:
+
+- Only API calls are kept: page loads, scripts, styles, images and fonts
+  are left out, and a request repeated exactly is kept once.
+- The origin most requests went to becomes `{{baseUrl}}`, in an
+  environment named `har`.
+- Headers the browser adds by itself (`User-Agent`, `Accept-Encoding`,
+  `sec-*`...) and **cookies are left out**; an `Authorization` header
+  becomes `{{authorization}}`, so the token isn't written into the files.
+  Set it in the environment or with `--var`.
+- Bodies: JSON (laid out), XML, text and form bodies.
+
+A HAR file holds everything the browser sent, logins included: import it,
+then delete it rather than committing it.
 
 ## OpenAPI
 

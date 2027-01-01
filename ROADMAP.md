@@ -149,12 +149,17 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       the same every time in CI, webhooks included
 - [x] **Mock server** from a recording or an OpenAPI file
 
-## Then: v0.7 to v1.0
+## Now: v0.7, coming from other tools
 
-- [ ] Importers for Insomnia, Hoppscotch and HAR; OAuth 2's browser grants
-      (authorization code, PKCE)
+- [x] **Importers** for Insomnia (v4, v5), Hoppscotch (collections and
+      environments) and HAR files; Insomnia's scripts run as they are. See
+      [docs/import.md](docs/import.md).
+- [ ] OAuth 2's browser grants (authorization code, PKCE)
 - [ ] **Secrets never land in git**: the OS keychain and a git-ignored local
       secrets file, with a warning before a secret-looking value is saved
+
+## Then: v0.8 to v1.0
+
 - [ ] **Git built in, in Rust** (gitoxide): changed files, diff before
       saving, commit and pull from the app
 - [ ] Response queries and filters (ports `bruno-query`); GraphQL, gRPC and

@@ -136,9 +136,10 @@ a script be an external command in any language. See
 password, the token fetched once a run) and AWS Signature v4, set on a
 request, folder or collection. See [docs/auth.md](docs/auth.md).
 
-**Coming from Postman?** `hermetic import` (or **Import…** in the app) turns
-a Postman collection and its environments, or an OpenAPI description, into
-a Bruno collection, scripts and all. See [docs/import.md](docs/import.md).
+**Coming from Postman, Insomnia or Hoppscotch?** `hermetic import` (or
+**Import…** in the app) turns their collections and environments, a HAR
+file from the browser, or an OpenAPI description into a Bruno collection,
+scripts and all. See [docs/import.md](docs/import.md).
 
 **Suites, data files, recorded responses and mocks**: `hermetic test
 smoke.suite.toml` runs folders in order with stop-on-failure, repeats and a

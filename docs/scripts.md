@@ -76,6 +76,9 @@ One set of objects serves scripts written for any of the three tools.
   `pm.response.headers.get(name)`, `pm.response.to.have.status(201)`,
   `pm.response.to.have.header(name)`, `pm.response.to.be.ok`
 
+Insomnia's scripts use the same API as `insomnia.*` (`insomnia.test`,
+`insomnia.environment.set`, `insomnia.response.json()`...), and run too.
+
 **JetBrains HTTP Client**
 
 - `client.global.set(name, value)` / `get`, `client.test(name, fn)`,

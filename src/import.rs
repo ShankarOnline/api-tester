@@ -62,7 +62,7 @@ pub struct Request {
     pub multipart: Vec<Kv>,
 }
 
-fn kv(name: &str, value: &str) -> Kv {
+pub(crate) fn kv(name: &str, value: &str) -> Kv {
     Kv {
         name: name.to_string(),
         value: value.to_string(),
@@ -71,7 +71,7 @@ fn kv(name: &str, value: &str) -> Kv {
     }
 }
 
-fn blank(name: &str, method: &str, url: &str) -> BruRequest {
+pub(crate) fn blank(name: &str, method: &str, url: &str) -> BruRequest {
     BruRequest {
         name: name.to_string(),
         method: method.to_ascii_lowercase(),
@@ -101,6 +101,12 @@ pub enum Kind {
     PostmanCollection,
     PostmanEnvironment,
     OpenApi,
+    /// An Insomnia export (v4 JSON or v5 YAML).
+    Insomnia,
+    HoppscotchCollection,
+    HoppscotchEnvironment,
+    /// A HAR file: requests a browser or proxy recorded.
+    Har,
 }
 
 /// Reads a file to import (JSON or YAML) and says what it is.
@@ -135,13 +141,82 @@ pub fn read(path: &Path) -> Result<(Kind, Value)> {
         Kind::PostmanCollection
     } else if doc.get("values").is_some_and(Value::is_array) {
         Kind::PostmanEnvironment
+    } else if doc["_type"] == "export" && doc.get("resources").is_some() {
+        Kind::Insomnia
+    } else if doc["type"]
+        .as_str()
+        .is_some_and(|t| t.starts_with("collection.insomnia.rest/"))
+    {
+        if !doc["collection"].is_array() {
+            anyhow::bail!(
+                "{}: an Insomnia file with no collection in it",
+                path.display()
+            );
+        }
+        Kind::Insomnia
+    } else if doc["type"]
+        .as_str()
+        .is_some_and(|t| t.contains("insomnia.rest/"))
+    {
+        anyhow::bail!(
+            "{}: only Insomnia collections can be imported (this is a {})",
+            path.display(),
+            doc["type"].as_str().unwrap_or("")
+        );
+    } else if doc["log"]["entries"].is_array() {
+        Kind::Har
+    } else if first(&doc).is_some_and(|d| d["requests"].is_array() && d["folders"].is_array()) {
+        Kind::HoppscotchCollection
+    } else if first(&doc).is_some_and(|d| d["variables"].is_array() && d.get("name").is_some()) {
+        Kind::HoppscotchEnvironment
     } else {
         anyhow::bail!(
-            "{}: not a Postman collection or environment, or an OpenAPI 3 description",
+            "{}: not a collection Hermetic can import (Postman, Insomnia, Hoppscotch, HAR or OpenAPI 3)",
             path.display()
         );
     };
     Ok((kind, doc))
+}
+
+/// The file itself, or the first of a list (Hoppscotch exports a list).
+fn first(doc: &Value) -> Option<&Value> {
+    match doc {
+        Value::Array(items) => items.first(),
+        Value::Object(_) => Some(doc),
+        _ => None,
+    }
+}
+
+/// True for environments, which join a collection rather than being one.
+pub fn is_environment(kind: &Kind) -> bool {
+    matches!(kind, Kind::PostmanEnvironment | Kind::HoppscotchEnvironment)
+}
+
+/// The environments in an environment file.
+pub fn environments(kind: &Kind, doc: &Value) -> Vec<(String, Vec<Kv>)> {
+    match kind {
+        Kind::PostmanEnvironment => vec![postman_environment(doc)],
+        Kind::HoppscotchEnvironment => crate::import_more::hoppscotch_environments(doc),
+        _ => Vec::new(),
+    }
+}
+
+/// The collection in a file that holds one (`path` names a HAR file's).
+pub fn collection(kind: &Kind, doc: &Value, path: &Path) -> Result<Collection> {
+    Ok(match kind {
+        Kind::PostmanCollection => postman(doc),
+        Kind::OpenApi => openapi(doc),
+        Kind::Insomnia => crate::import_more::insomnia(doc),
+        Kind::HoppscotchCollection => crate::import_more::hoppscotch(doc),
+        Kind::Har => {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("HAR");
+            crate::import_more::har(doc, stem)
+        }
+        Kind::PostmanEnvironment | Kind::HoppscotchEnvironment => anyhow::bail!(
+            "{} is an environment: import its collection first, then add it with `hermetic import`",
+            path.display()
+        ),
+    })
 }
 
 // ---------------------------------------------------------------- Postman
@@ -927,16 +1002,16 @@ fn resolve<'a>(doc: &'a Value, mut value: &'a Value) -> &'a Value {
 
 // ---------------------------------------------------------------- helpers
 
-fn list(value: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn list(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
-fn text(value: &Value) -> Option<String> {
+pub(crate) fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_string).filter(|s| !s.is_empty())
 }
 
 /// A value as a Bruno value: text as it is, anything else as JSON.
-fn value_text(value: &Value) -> String {
+pub(crate) fn value_text(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::String(s) => s.clone(),
@@ -945,7 +1020,7 @@ fn value_text(value: &Value) -> String {
 }
 
 /// A description, which Postman may write as `{content, type}`.
-fn description(value: &Value) -> String {
+pub(crate) fn description(value: &Value) -> String {
     match value {
         Value::String(s) => s.trim().to_string(),
         Value::Object(m) => m
@@ -1038,14 +1113,7 @@ pub struct Imported {
 /// `parent`, named after the collection.
 pub fn import_file(path: &Path, parent: &Path) -> Result<Imported> {
     let (kind, doc) = read(path)?;
-    let c = match kind {
-        Kind::PostmanCollection => postman(&doc),
-        Kind::OpenApi => openapi(&doc),
-        Kind::PostmanEnvironment => anyhow::bail!(
-            "{} is a Postman environment: import its collection first, then add it with `hermetic import`",
-            path.display()
-        ),
-    };
+    let c = collection(&kind, &doc, path)?;
     let root = unique(parent, &file_stem(&c.name), "");
     let written = write(&c, &root)?;
     Ok(Imported {

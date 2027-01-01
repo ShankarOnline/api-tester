@@ -13,7 +13,7 @@
 //!   `res`, `test()` and `expect()` (a Chai-style subset).
 //! - Postman: `pm.environment`, `pm.variables`, `pm.globals`, `pm.test`,
 //!   `pm.expect`, `pm.request`, `pm.response` (`code`, `json()`,
-//!   `to.have.status()`).
+//!   `to.have.status()`). Insomnia's `insomnia.*` is the same object.
 //! - JetBrains HTTP Client: `client.global`, `client.test`, `client.assert`,
 //!   `client.log`, `request.variables`, `response.status`, `response.body`,
 //!   `response.headers.valueOf()`.
@@ -662,7 +662,8 @@ const PRELUDE: &str = r#"
     };
   }
 
-  Object.assign(globalThis, { bru, req, res, pm, client, request, response, test, expect, AssertionError });
+  // Insomnia's script API is modelled on Postman's.
+  Object.assign(globalThis, { bru, req, res, pm, insomnia: pm, client, request, response, test, expect, AssertionError });
 
   globalThis.__run = function (script) {
     try {
@@ -816,6 +817,21 @@ mod tests {
         assert_eq!(out.tests.len(), 4);
         assert_eq!(out.vars["id"], 42);
         assert_eq!(out.vars["ct"], "application/json");
+    }
+
+    #[test]
+    fn insomnia_scripts() {
+        let out = run_with(
+            r#"
+            insomnia.test("created", () => insomnia.expect(insomnia.response.code).to.equal(201));
+            insomnia.environment.set("name", insomnia.response.json().name);
+            "#,
+            Phase::PostResponse,
+            true,
+        )
+        .unwrap();
+        assert!(out.tests.iter().all(|t| t.ok), "{:?}", out.tests);
+        assert_eq!(out.vars["name"], "ada");
     }
 
     #[test]

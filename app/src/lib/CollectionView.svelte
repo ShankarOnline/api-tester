@@ -70,12 +70,13 @@
       if (collection) notify(String(e), true);
     }
   }
-  /** Makes a collection from a Postman collection or an OpenAPI file, in
-   * a new folder, and opens it. */
+  /** Makes a collection from a Postman, Insomnia or Hoppscotch
+   * collection, a HAR file or an OpenAPI file, in a new folder, and opens
+   * it. */
   export async function importCollection() {
     const file = await open({
-      title: "Import a Postman collection or an OpenAPI file",
-      filters: [{ name: "Postman or OpenAPI", extensions: ["json", "yaml", "yml"] }],
+      title: "Import a Postman, Insomnia or Hoppscotch collection, a HAR file or an OpenAPI file",
+      filters: [{ name: "Collections, HAR and OpenAPI", extensions: ["json", "yaml", "yml", "har"] }],
     });
     if (!file) return;
     const parent = await open({ directory: true, title: "Where to make the collection (it gets a folder of its own)" });
