@@ -149,7 +149,7 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       the same every time in CI, webhooks included
 - [x] **Mock server** from a recording or an OpenAPI file
 
-## Now: v0.7, coming from other tools
+## v0.7, coming from other tools (released)
 
 - [x] **Importers** for Insomnia (v4, v5), Hoppscotch (collections and
       environments) and HAR files; Insomnia's scripts run as they are. See
@@ -163,15 +163,15 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 - [x] **Secrets from the OS keychain**: `{{keychain.NAME}}`, set with
       `hermetic keychain set NAME` (macOS Keychain, Windows Credential
       Manager, Secret Service on Linux)
-
-## Then: v0.8 to v1.0
-
-- [ ] **Git built in, in Rust** (gitoxide): changed files, diff before
-      saving, commit and pull from the app
 - [x] **Response queries and filters**: JSONPath in test files
       (`expect.json`, `save`), Bruno's `res('..items[?].id', fn)` in scripts
       (ports `bruno-query`), a filter box on the response in the app and
       `hermetic send --filter`
+
+## Now: v0.8 to v1.0
+
+- [ ] **Git built in, in Rust** (gitoxide): changed files, diff before
+      saving, commit and pull from the app
 - [ ] GraphQL, gRPC and WebSocket requests
 - [ ] Security: a CycloneDX SBOM with each release, `cargo deny` and
       `cargo audit` in CI, signed Windows builds, checksums for every download
