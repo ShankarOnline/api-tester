@@ -1016,11 +1016,7 @@ pub fn load_dir(dir: &Path) -> Result<TestFile> {
     let mut notes = Vec::new();
     for path in &files {
         let file = load(path).with_context(|| format!("in {}", path.display()))?;
-        let label = path
-            .strip_prefix(dir)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned();
+        let label = crate::toml_collection::label(path, dir);
         for (k, v) in file.vars {
             vars.entry(k).or_insert(v);
         }

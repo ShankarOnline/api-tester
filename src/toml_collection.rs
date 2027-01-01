@@ -216,6 +216,17 @@ pub fn files_in(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// A file's path inside `dir`, for test names: with `/` on every system,
+/// so names (and the reports they go in) are the same on Windows.
+pub(crate) fn label(path: &Path, dir: &Path) -> String {
+    path.strip_prefix(dir)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Every test file in a collection folder, as one run: test names start
 /// with the file's path.
 pub fn load_dir(dir: &Path) -> Result<TestFile> {
@@ -228,11 +239,7 @@ pub fn load_dir(dir: &Path) -> Result<TestFile> {
     let mut env: BTreeMap<String, Vars> = BTreeMap::new();
     for path in &files {
         let file = TestFile::load(path)?;
-        let label = path
-            .strip_prefix(dir)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned();
+        let label = label(path, dir);
         for (k, v) in file.vars {
             vars.entry(k).or_insert(v);
         }
@@ -384,10 +391,7 @@ mod tests {
         assert!(!list.headers.contains_key("Accept"));
         assert_eq!(list.headers["Authorization"], "Bearer {{token}}");
 
-        let names: Vec<String> = files_in(&dir)
-            .iter()
-            .map(|p| p.strip_prefix(&dir).unwrap().display().to_string())
-            .collect();
+        let names: Vec<String> = files_in(&dir).iter().map(|p| label(p, &dir)).collect();
         assert_eq!(names, ["health.toml", "users/admin/admin.toml"]);
         let all = TestFile::load_any(&dir.join("users")).unwrap();
         assert_eq!(all.tests.len(), 2);

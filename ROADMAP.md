@@ -160,7 +160,9 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 - [x] **Secrets never land in git**: a git-ignored `.env` file in every
       format, `hermetic secrets` to find secrets written out, and the app
       asks before saving one. See [docs/secrets.md](docs/secrets.md).
-- [ ] Secrets from the OS keychain (`{{keychain.NAME}}`)
+- [x] **Secrets from the OS keychain**: `{{keychain.NAME}}`, set with
+      `hermetic keychain set NAME` (macOS Keychain, Windows Credential
+      Manager, Secret Service on Linux)
 
 ## Then: v0.8 to v1.0
 

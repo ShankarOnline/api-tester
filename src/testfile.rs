@@ -419,6 +419,16 @@ impl TestFile {
                             if in_envs.len() > 1 { "s" } else { "" }
                         );
                     }
+                    if let Some(secret) = name.strip_prefix(crate::keychain::PREFIX) {
+                        match crate::keychain::get(secret) {
+                            Err(e) => bail!("test {:?} uses {{{{{name}}}}}, but {e:#}", case.name),
+                            _ => bail!(
+                                "test {:?} uses {{{{{name}}}}}, which the keychain doesn't have: \
+                                 add it with `hermetic keychain set {secret}`",
+                                case.name
+                            ),
+                        }
+                    }
                     bail!(
                         "test {:?} uses {{{{{name}}}}}, which is not set by the file's \
                          variables, --var or the save of an earlier test",

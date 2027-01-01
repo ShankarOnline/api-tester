@@ -137,7 +137,8 @@ browser with PKCE, client credentials and password; the token fetched
 once) and AWS Signature v4, set on a request, folder or collection. See [docs/auth.md](docs/auth.md).
 
 **Secrets stay out of git**: a `.env` file gives `{{process.env.NAME}}`
-in every format, `hermetic secrets` finds passwords, tokens and keys
+and the system keychain gives `{{keychain.NAME}}` in every format,
+`hermetic secrets` finds passwords, tokens and keys
 written into a collection (for a pre-commit hook or CI), and the app asks
 before saving one. See [docs/secrets.md](docs/secrets.md).
 

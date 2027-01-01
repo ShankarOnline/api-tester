@@ -216,17 +216,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hermetic-suite-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("smoke.suite.toml");
+        // An absolute path, as each system writes one.
+        let abs = if cfg!(windows) {
+            "C:/abs/x.toml"
+        } else {
+            "/abs/x.toml"
+        };
         std::fs::write(
             &path,
-            "[suite]\nname = \"Smoke\"\nrun = [\"users\", \"/abs/x.toml\"]\nbail = true\ndata = \"d.csv\"\nvars = { a = 1 }\n",
+            format!(
+                "[suite]\nname = \"Smoke\"\nrun = [\"users\", \"{abs}\"]\nbail = true\ndata = \"d.csv\"\nvars = {{ a = 1 }}\n"
+            ),
         )
         .unwrap();
         assert!(is_suite(&path));
         let suite = Suite::load(&path).unwrap();
-        assert_eq!(
-            suite.run,
-            vec![dir.join("users"), PathBuf::from("/abs/x.toml")]
-        );
+        assert_eq!(suite.run, vec![dir.join("users"), PathBuf::from(abs)]);
         assert_eq!(suite.data, Some(dir.join("d.csv")));
         assert!(suite.bail);
         assert_eq!(suite.vars["a"], 1);

@@ -23,7 +23,8 @@ jobs:
       - run: cargo clippy --all-targets --locked -- --deny warnings
       - run: cargo test --locked
 
-  # The CLI ships for Windows and macOS too: its tests run there as well.
+  # The CLI ships for Windows and macOS too: its tests run there as well
+  # (and the keychain code for each system is only compiled there).
   cli-other:
     name: CLI on ${{ matrix.os }}
     strategy:

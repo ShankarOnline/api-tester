@@ -7,7 +7,7 @@ helps keep them out.
 ## Where a secret goes instead
 
 Put it in a `.env` file next to the collection, and write
-`{{process.env.NAME}}` where it's used:
+`{{process.env.NAME}}` where it's used (or in [the keychain](#the-keychain)):
 
 ```sh
 # .env  (git-ignored)
@@ -28,6 +28,34 @@ gives it (`API_TOKEN=... hermetic test api/`).
 
 Add `.env` to `.gitignore`. `hermetic test` warns when the `.env` it
 reads isn't ignored.
+
+## The keychain
+
+A secret can also live in the operating system's keychain (Keychain on
+macOS, Credential Manager on Windows, GNOME Keyring or KWallet on
+Linux), where it's encrypted and in no file at all:
+
+```sh
+hermetic keychain set API_TOKEN     # asks for the value, hidden
+pass show api | hermetic keychain set API_TOKEN
+hermetic keychain rm API_TOKEN
+```
+
+```
+auth:bearer {
+  token: {{keychain.API_TOKEN}}
+}
+```
+
+The value is typed at a hidden prompt or piped in, never given as an
+argument (which would leave it in the shell's history). It's filed under
+the service name `hermetic`, so it shows in the system's own keychain
+app too.
+
+A machine with no keychain (a server, a container, most CI) says so when
+a request needs one. There, give the secret as an environment variable
+instead: keep `{{process.env.API_TOKEN}}` in the collection if it runs
+in both places.
 
 ## Checking a collection
 

@@ -44,6 +44,30 @@ enum Command {
     /// tokens, keys), and a .env file git would commit. Exits with 1 if
     /// there are any: a check to run before committing, or in CI.
     Secrets(SecretsArgs),
+    /// Keep a secret in the operating system's keychain, for
+    /// {{keychain.NAME}} in requests: in no file, so never committed.
+    Keychain(KeychainArgs),
+}
+
+#[derive(Args)]
+struct KeychainArgs {
+    #[command(subcommand)]
+    action: KeychainAction,
+}
+
+#[derive(Subcommand)]
+enum KeychainAction {
+    /// Store a secret. Its value is asked for (hidden as you type), or
+    /// read from standard input: `pass show api | hermetic keychain set API_TOKEN`.
+    Set {
+        /// The name, as in {{keychain.NAME}}.
+        name: String,
+    },
+    /// Remove a secret.
+    Rm {
+        /// The name, as in {{keychain.NAME}}.
+        name: String,
+    },
 }
 
 #[derive(Args)]
@@ -255,6 +279,7 @@ async fn main() -> Result<ExitCode> {
         Command::Replay(args) => replay(args).await,
         Command::Mock(args) => mock(args).await.map(|()| ExitCode::SUCCESS),
         Command::Secrets(args) => secrets(args),
+        Command::Keychain(args) => keychain(args),
     };
     match result {
         // The reader went away (e.g. `| head`): not an error for us.
@@ -394,6 +419,39 @@ async fn mock(args: MockArgs) -> Result<()> {
         source.size()
     );
     hermetic::mock::serve(hermetic::mock::Mock::new(source), addr, !args.quiet).await
+}
+
+/// `hermetic keychain`: stores or removes a secret in the OS keychain.
+/// The value never comes from an argument, which would leave it in the
+/// shell's history and the process list.
+fn keychain(args: KeychainArgs) -> Result<ExitCode> {
+    use std::io::{IsTerminal, Read};
+    match args.action {
+        KeychainAction::Set { name } => {
+            let value = if io::stdin().is_terminal() {
+                rpassword::prompt_password(format!("Value for {name} (hidden): "))?
+            } else {
+                let mut text = String::new();
+                io::stdin().read_to_string(&mut text)?;
+                text.trim_end_matches(['\r', '\n']).to_string()
+            };
+            hermetic::keychain::set(&name, &value)?;
+            writeln!(
+                io::stdout(),
+                "Stored. Use it as {{{{keychain.{name}}}}} in a request."
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        KeychainAction::Rm { name } => {
+            if hermetic::keychain::remove(&name)? {
+                writeln!(io::stdout(), "Removed {name}.")?;
+                Ok(ExitCode::SUCCESS)
+            } else {
+                writeln!(io::stdout(), "The keychain has no {name}.")?;
+                Ok(ExitCode::FAILURE)
+            }
+        }
+    }
 }
 
 /// `hermetic secrets`: lists what looks like a secret written out.

@@ -28,6 +28,9 @@ pub fn is_set(name: &str, vars: &Vars) -> bool {
         || name
             .strip_prefix(PROCESS_ENV)
             .is_some_and(|env| std::env::var_os(env).is_some())
+        || name
+            .strip_prefix(crate::keychain::PREFIX)
+            .is_some_and(|secret| matches!(crate::keychain::get(secret), Ok(Some(_))))
         || name.strip_prefix('%').is_some_and(|n| is_set(n, vars))
         || crate::dynamic::is_known(name)
 }
@@ -152,6 +155,14 @@ fn lookup(name: &str, vars: &Vars) -> Result<Value> {
         return match std::env::var(env) {
             Ok(value) => Ok(Value::from(value)),
             Err(_) => bail!("{{{{{name}}}}}: the environment variable {env} is not set"),
+        };
+    }
+    if let Some(secret) = name.strip_prefix(crate::keychain::PREFIX) {
+        return match crate::keychain::get(secret)? {
+            Some(value) => Ok(Value::from(value)),
+            None => bail!(
+                "{{{{{name}}}}}: the keychain has no {secret}: add it with `hermetic keychain set {secret}`"
+            ),
         };
     }
     bail!("unknown variable {{{{{name}}}}}")
