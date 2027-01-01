@@ -122,10 +122,11 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       self-contained page to attach to a CI run or a pull request, and
       `--junit junit.xml` for CI systems; secrets left out. See
       [docs/ci.md](docs/ci.md).
-- [ ] **Contracts**: `hermetic test --contract openapi.yaml` checks each
+- [x] **Contracts**: `hermetic test --contract openapi.yaml` checks each
       response against the API's OpenAPI description (the one `hermetic
-      docs` writes, or your own): a documented path, method and status, and
-      a body that fits its schema
+      docs` writes, or your own): a documented path, method, status and
+      content type, and a body that fits its schema. See
+      [docs/ci.md](docs/ci.md#contracts).
 - [ ] **Importers**: Postman collections (v2.1) and OpenAPI 3 files into
       Bruno collections, with `hermetic import` (ports `bruno-converters`)
 - [ ] **More auth**: Digest, OAuth 2 (client credentials and password

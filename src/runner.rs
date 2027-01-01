@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use crate::assert::Expr;
 use crate::catcher::{self, Captured};
 use crate::check::{Response, check};
+use crate::contract::Contract;
 use crate::openapi::{Seen, SeenWebhook};
 use crate::script::{self, Phase, ScriptRequest, ScriptResponse};
 use crate::signature;
@@ -77,7 +78,7 @@ pub async fn run_files(
     timeout: Duration,
     developer: bool,
 ) -> Result<bool> {
-    let run = run_files_seeing(paths, env, cli_vars, timeout, developer).await?;
+    let run = run_files_seeing(paths, env, cli_vars, timeout, developer, None).await?;
     Ok(run.tally.failed == 0)
 }
 
@@ -111,13 +112,17 @@ impl Run {
 }
 
 /// Like [`run_files`], and also hands back every result with what was
-/// sent and received (for reports and `hermetic docs`).
+/// sent and received (for reports and `hermetic docs`). With a
+/// `contract`, each response is also checked against it: a test whose
+/// response breaks it fails. (Values it saved still reach the tests
+/// after it.)
 pub async fn run_files_seeing(
     paths: &[PathBuf],
     env: Option<&str>,
     cli_vars: &Vars,
     timeout: Duration,
     developer: bool,
+    contract: Option<&Contract>,
 ) -> Result<Run> {
     let started_at = Instant::now();
     let started = std::time::SystemTime::now()
@@ -154,11 +159,35 @@ pub async fn run_files_seeing(
             writeln!(out, "  ! {note}")?;
         }
         let mut results = Vec::new();
-        let tally = run_file_with(&client, file, overrides, |result| {
-            results.push(result.clone());
-            print_result(&mut out, result)
+        let mut broke = 0;
+        let mut tally = run_file_with(&client, file, overrides, |result| {
+            let mut result = result.clone();
+            if let (Some(contract), Some(seen)) = (contract, result.seen.as_deref()) {
+                let failures = contract.check(seen);
+                if !failures.is_empty() {
+                    result.outcome = match result.outcome {
+                        Outcome::Passed { ms } => {
+                            broke += 1;
+                            Outcome::Failed { ms, failures }
+                        }
+                        Outcome::Failed {
+                            ms,
+                            failures: mut had,
+                        } => {
+                            had.extend(failures);
+                            Outcome::Failed { ms, failures: had }
+                        }
+                        other => other,
+                    };
+                }
+            }
+            print_result(&mut out, &result)?;
+            results.push(result);
+            Ok(())
         })
         .await?;
+        tally.passed -= broke;
+        tally.failed += broke;
         runs.push(FileRun {
             path: path.display().to_string(),
             notes: file.notes.clone(),

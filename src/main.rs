@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
 use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
 
-use hermetic::{catcher, fixture, openapi, report, runner, signature, vars};
+use hermetic::{catcher, contract, fixture, openapi, report, runner, signature, vars};
 
 /// A hermetic API testing tool.
 #[derive(Parser)]
@@ -135,6 +135,12 @@ struct TestArgs {
     /// Write the results as JUnit XML, for CI systems to show.
     #[arg(long, value_name = "FILE")]
     junit: Option<PathBuf>,
+
+    /// Check every response against this OpenAPI description (3.0 or
+    /// 3.1): its path, method and status must be documented, and a JSON
+    /// body must fit the schema. A response that doesn't fails its test.
+    #[arg(long, value_name = "OPENAPI")]
+    contract: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -196,12 +202,18 @@ async fn test(args: TestArgs) -> Result<ExitCode> {
 
 /// Runs the tests `args` name and writes the reports it asks for.
 async fn run_tests(args: TestArgs) -> Result<runner::Run> {
+    let contract = args
+        .contract
+        .as_deref()
+        .map(contract::Contract::load)
+        .transpose()?;
     let run = runner::run_files_seeing(
         &args.files,
         args.env.as_deref(),
         &args.vars.into_iter().collect(),
         Duration::from_secs(args.timeout),
         args.dev,
+        contract.as_ref(),
     )
     .await?;
     let mut out = io::stdout();

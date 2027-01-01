@@ -7,6 +7,7 @@ pub mod bruno;
 pub mod bruno_edit;
 pub mod catcher;
 pub mod check;
+pub mod contract;
 pub mod curl;
 pub mod dynamic;
 pub mod edit;
