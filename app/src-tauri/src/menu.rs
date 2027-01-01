@@ -3,8 +3,9 @@
 //! Items that change what the page shows (open a collection, switch
 //! screens, save, About) are sent to the page as a `menu` event with the
 //! item's id; the page does the work, as if its own button was pressed.
-//! Items the window can do itself (zoom, full screen, quit, open a help
-//! page in the browser) are done here.
+//! Items the window can do itself (zoom, full screen, quit) are done here.
+//! The Help menu's pages open in the app's own Help screen, from the
+//! handbook compiled into it: no network needed.
 
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -13,7 +14,8 @@ use tauri_plugin_opener::OpenerExt;
 
 const REPO: &str = "https://github.com/ShankarOnline/hermetic";
 
-/// Help pages, by menu id: (label, where it is).
+/// Help pages, by menu id: (label, where it is on GitHub). In the app
+/// they open from the built-in handbook (see [`doc`]).
 pub const HELP: &[(&str, &str, &str)] = &[
     ("help:readme", "Getting started", "/#readme"),
     (
@@ -55,7 +57,18 @@ pub const HELP: &[(&str, &str, &str)] = &[
         "/blob/main/docs/secrets.md",
     ),
     ("help:git", "Git in the app", "/blob/main/docs/git.md"),
+    (
+        "help:stability",
+        "What stays the same",
+        "/blob/main/docs/stability.md",
+    ),
 ];
+
+/// The handbook page a Help menu item shows, like "docs/auth.md".
+fn doc(id: &str) -> Option<&'static str> {
+    let (_, _, path) = HELP.iter().find(|(i, _, _)| *i == id)?;
+    Some(path.strip_prefix("/blob/main/").unwrap_or("README.md"))
+}
 
 /// The other links: the same menu ids the About box uses.
 fn link(id: &str) -> Option<String> {
@@ -144,6 +157,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &item("view:tests", "Tests", Some("CmdOrCtrl+2"))?,
             &item("view:collections", "Collections", Some("CmdOrCtrl+3"))?,
             &item("view:editor", "Editor", Some("CmdOrCtrl+4"))?,
+            &item("view:help", "Help", Some("CmdOrCtrl+5"))?,
             &sep()?,
             &item("view:zoom-in", "Zoom in", Some("CmdOrCtrl+="))?,
             &item("view:zoom-out", "Zoom out", Some("CmdOrCtrl+-"))?,
@@ -169,6 +183,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         help.append(i)?;
     }
     help.append(&sep()?)?;
+    help.append(&item(
+        "help:save-handbook",
+        "Save the handbook as HTML…",
+        None,
+    )?)?;
     help.append(&item("help:releases", "What's new", None)?)?;
     help.append(&item("help:site", "Hermetic website", None)?)?;
     help.append(&item("help:issue", "Report a problem…", None)?)?;
@@ -213,6 +232,11 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
                 let _ = w.set_zoom(next);
             }
         }
+        // A page of the handbook: the Help screen shows it.
+        id if doc(id).is_some() => {
+            let page = format!("doc:{}", doc(id).unwrap_or_default());
+            let _ = app.emit_to("main", "menu", page);
+        }
         id if link(id).is_some() => {
             let _ = open_link(app, id);
         }
@@ -237,5 +261,13 @@ mod tests {
         // The page can't open anything else.
         assert_eq!(link("https://evil.example"), None);
         assert_eq!(link("file:open"), None);
+        // In the app, every Help page comes from the built-in handbook.
+        assert_eq!(doc("help:readme"), Some("README.md"));
+        assert_eq!(doc("help:auth"), Some("docs/auth.md"));
+        assert_eq!(doc("help:site"), None);
+        for (id, label, _) in HELP {
+            let page = hermetic::manual::page(doc(id).unwrap());
+            assert_eq!(page.map(|p| p.title), Some(*label), "{id}");
+        }
     }
 }

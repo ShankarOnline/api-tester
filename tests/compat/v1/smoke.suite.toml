@@ -1,0 +1,12 @@
+# A suite file as it was in 1.0. Frozen: see everything.toml.
+
+[suite]
+name = "Smoke"
+run = ["collection", "everything.toml"]
+env = "staging"
+bail = true
+iterations = 2
+data = "data.csv"
+cassette = "cassette.json"
+contract = "openapi.yaml"
+vars = { region = "eu" }

@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -92,6 +92,10 @@ pub struct Cassette {
     last: Option<usize>,
 }
 
+/// The cassette format this version writes. It goes up only when an
+/// older Hermetic couldn't play the file.
+const FORMAT: u32 = 1;
+
 const HIDDEN: &str = "(hidden)";
 
 /// Headers worth keeping in the file: the rest (dates, lengths, user
@@ -107,6 +111,13 @@ impl Cassette {
                 .with_context(|| format!("could not read the cassette {}", path.display()))?;
             let file: File = serde_json::from_str(&text)
                 .with_context(|| format!("{} isn't a Hermetic cassette", path.display()))?;
+            if file.hermetic_cassette > FORMAT {
+                bail!(
+                    "{} was recorded by a newer Hermetic (format {}): update Hermetic to play it",
+                    path.display(),
+                    file.hermetic_cassette
+                );
+            }
             (Mode::Replay, file.interactions)
         } else {
             (Mode::Record, Vec::new())
@@ -210,7 +221,7 @@ impl Cassette {
             std::fs::create_dir_all(dir)?;
         }
         let file = File {
-            hermetic_cassette: 1,
+            hermetic_cassette: FORMAT,
             interactions: self.interactions.clone(),
         };
         let mut text = serde_json::to_string_pretty(&file)?;

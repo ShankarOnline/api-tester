@@ -4,6 +4,8 @@ name: Release extras
 #
 # - a bill of materials (CycloneDX SBOM) for the CLI, for the app's Rust
 #   crates and for the JavaScript packages bundled into the app;
+# - the handbook (all the documentation, as the app's Help screen has
+#   it) as one HTML file and as a PDF;
 # - SHA256SUMS, a checksum for every file;
 # - an attestation for each file: GitHub signs a statement that a run of
 #   this workflow, in this repository, published a file with that
@@ -28,7 +30,7 @@ permissions:
 
 jobs:
   extras:
-    name: SBOM, checksums and attestations
+    name: SBOM, handbook, checksums and attestations
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     env:
@@ -70,12 +72,30 @@ jobs:
           bun .tools/.github/scripts/sbom-js.ts app/bun.lock "${TAG#v}" > "sbom/hermetic-app-js-$TAG.cdx.json"
           ls -l sbom
 
-      - name: Checksums
+      # Written by the released program itself, so it is that version's
+      # handbook; Chrome (on the runner) prints it to a PDF.
+      - name: The handbook
         run: |
           gh release download "$TAG" --dir dist
+          mkdir cli handbook
+          tar -xzf "dist/hermetic-cli-$TAG-linux-x64.tar.gz" -C cli
+          bin=$(find cli -type f -name hermetic | head -1)
+          if "$bin" manual -o "handbook/hermetic-handbook-$TAG.html"; then
+            google-chrome --headless --no-sandbox --disable-gpu --no-pdf-header-footer \
+              --print-to-pdf="handbook/hermetic-handbook-$TAG.pdf" \
+              "file://$PWD/handbook/hermetic-handbook-$TAG.html" \
+              || echo "::warning::the handbook PDF could not be made"
+          else
+            echo "::warning::this release has no manual command (before 1.0)"
+          fi
+          ls -l handbook
+
+      - name: Checksums
+        run: |
           # From an earlier run of this workflow for the same tag.
-          rm -f dist/SHA256SUMS dist/*.cdx.json
+          rm -f dist/SHA256SUMS dist/*.cdx.json dist/hermetic-handbook-*
           cp sbom/* dist/
+          cp handbook/* dist/ 2>/dev/null || true
           (cd dist && sha256sum -- * > ../SHA256SUMS)
           cat SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -ge 18
@@ -85,4 +105,4 @@ jobs:
           subject-checksums: SHA256SUMS
 
       - name: Add them to the release
-        run: gh release upload "$TAG" SHA256SUMS sbom/* --clobber
+        run: gh release upload "$TAG" SHA256SUMS sbom/* $(ls handbook/* 2>/dev/null) --clobber

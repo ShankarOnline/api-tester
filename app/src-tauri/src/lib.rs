@@ -1532,6 +1532,55 @@ fn open_help(app: tauri::AppHandle, id: String) -> Result<(), String> {
     menu::open_link(&app, &id)
 }
 
+/// The handbook's pages, in reading order (the Help screen's list).
+#[tauri::command]
+fn manual_contents() -> Vec<hermetic::manual::Entry> {
+    hermetic::manual::contents()
+}
+
+/// One page of the handbook, as HTML.
+#[tauri::command]
+fn manual_page(id: String) -> Result<hermetic::manual::Page, String> {
+    hermetic::manual::page(&id).ok_or_else(|| format!("no such page: {id}"))
+}
+
+/// Lines of the handbook with every word of `query`.
+#[tauri::command]
+fn manual_search(query: String) -> Vec<hermetic::manual::Hit> {
+    hermetic::manual::search(&query, 60)
+}
+
+/// Opens a web address from a handbook page in the browser. Only an
+/// address the handbook itself links to: the page can't ask for another.
+#[tauri::command]
+fn manual_open(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    if !hermetic::manual::external_links().contains(&url) {
+        return Err(format!("not a link of the handbook: {url}"));
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// Opens a handbook page's online copy (the newest version) in the
+/// browser, for a reader who chooses that over the built-in one.
+#[tauri::command]
+fn manual_online(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = hermetic::manual::online(&id).ok_or_else(|| format!("no such page: {id}"))?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// Writes the whole handbook as one HTML file.
+#[tauri::command]
+fn manual_save(path: String) -> Result<(), String> {
+    std::fs::write(&path, hermetic::manual::single_file())
+        .map_err(|e| format!("could not write {path}: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1583,6 +1632,12 @@ pub fn run() {
             folder_settings,
             save_folder_settings,
             open_help,
+            manual_contents,
+            manual_page,
+            manual_search,
+            manual_open,
+            manual_save,
+            manual_online,
             read_text,
             write_text,
             set_unsaved,

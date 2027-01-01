@@ -1,0 +1,102 @@
+# Every key of the test file format as it was in Hermetic 1.0.
+#
+# This file is frozen: tests/compat.rs loads it with each new version, so
+# a change that would break a file written for 1.0 fails the build.
+# Don't edit it to make a test pass. New keys go in a new file (v1.1/…).
+
+hermetic = "1.0"
+
+[vars]
+base_url = "http://127.0.0.1:3000"
+token = "dev-token"
+count = 3
+flag = true
+
+[env.local]
+base_url = "http://localhost:3000"
+
+[env.staging]
+base_url = "https://staging.example.com"
+token = "staging-token"
+
+[catcher]
+port = 0
+host = "127.0.0.1"
+
+[[test]]
+name = "Create user"
+method = "POST"
+url = "/users"
+query = { notify = "no" }
+headers = { Authorization = "Bearer {{token}}", X-Trace = "abc" }
+json = { name = "Ada", role = "admin", tags = ["a", "b"], count = "{{count}}" }
+save = { user_id = "/id", first_tag = "$.tags[0]" }
+
+[test.expect]
+status = 201
+headers = { content-type = "application/json" }
+body_contains = "Ada"
+json = { "/name" = "Ada", "$.tags[*]" = ["a", "b"] }
+
+[[test]]
+name = "Raw body, lower-case method"
+method = "put"
+url = "{{base_url}}/users/{{user_id}}"
+body = "plain text {{first_tag}}"
+expect.status = 200
+
+[[test]]
+name = "GraphQL"
+url = "/graphql"
+graphql = """
+query Users($n: Int) {
+  users(first: $n) { id name }
+}
+"""
+variables = { n = "{{count}}" }
+expect.json = { "/data/users/0/id" = 1 }
+
+[[test]]
+name = "WebSocket"
+url = "ws://127.0.0.1:3000/chat"
+send = ["hello", { join = "lobby" }]
+receive = 2
+wait_ms = 2000
+expect.status = 101
+expect.json = { "/0/type" = "welcome" }
+
+[[test]]
+name = "Scripts"
+url = "/users"
+
+[test.script]
+pre = '''
+req.setHeader("X-Request-Id", "run-1");
+'''
+post = '''
+test("ok", () => expect(res.status).to.equal(200));
+'''
+
+[[test]]
+name = "Signed request and a webhook"
+method = "POST"
+url = "/payments"
+json = { amount = 2500, webhook_url = "{{catcher}}/hooks/payments" }
+sign = { scheme = "stripe", secret = "whsec_test" }  # hermetic:allow-secret
+
+[test.webhook]
+method = "POST"
+path = "/hooks/payments"
+within = 5
+headers = { content-type = "application/json" }
+body_contains = "succeeded"
+json = { "/type" = "payment.succeeded" }
+signature = { scheme = "github", secret_env = "HERMETIC_COMPAT_SECRET" }
+
+[[test]]
+name = "Replay a fixture"
+replay = "fixture.toml"
+url = "/webhooks/payments"
+headers = { x-replayed-by = "hermetic" }
+sign = { scheme = "shopify", secret_env = "HERMETIC_COMPAT_SECRET" }
+expect.status = 200

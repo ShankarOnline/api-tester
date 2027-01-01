@@ -1,0 +1,8 @@
+# A fixture whose body isn't text. Frozen: see everything.toml.
+
+method = "PUT"
+path = "/upload"
+body_base64 = "AAECAwQF"
+
+[headers]
+content-type = "application/octet-stream"

@@ -1,6 +1,6 @@
 [package]
 name = "hermetic"
-version = "0.8.0"
+version = "1.0.0"
 edition = "2024"
 description = "Hermetic: hermetic API and webhook testing (CLI)"
 license = "Apache-2.0"
@@ -16,6 +16,7 @@ hex = "0.4.3"
 hmac = "0.13.0"
 keyring-core = "1.1"
 md-5 = "0.11.0"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rand = "0.10"
 rpassword = "8"
 rquickjs = "0.15"

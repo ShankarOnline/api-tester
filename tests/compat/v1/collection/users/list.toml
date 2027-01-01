@@ -1,0 +1,4 @@
+[[test]]
+name = "List"
+url = "/users"
+expect.status = 200

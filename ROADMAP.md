@@ -178,18 +178,29 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 - [x] **WebSocket tests** in `.toml` files: `send`, `receive`, and the
       messages checked like a response
 
-## Now: v0.9 and v1.0
+## v1.0, stable (released)
 
 - [x] **Supply chain**: every dependency checked in CI for known
       vulnerabilities, its licence and where it comes from (`cargo deny`,
       `bun audit`), and again every week; with each release, CycloneDX
       SBOMs, `SHA256SUMS` and a signed attestation for every download
-- [ ] Signed Windows builds (needs a code-signing certificate)
 - [x] **Nix package for the desktop app** (`nix build .#app`): crane for
       the Rust side, bun2nix for the JavaScript packages, no network
-- [ ] **v1.0**: file formats stable, with a promise not to break them
-- [ ] After 1.0: gRPC requests (they need the service's `.proto` files or
-      server reflection)
+- [x] **The handbook inside the program**: every page of the docs in the
+      app's Help screen (F1), searchable and offline; `hermetic manual`
+      and *Save as HTML…* write it as one file; each release has it as
+      HTML and PDF
+- [x] **File formats and commands stable**, with a promise not to break
+      them ([docs/stability.md](docs/stability.md)), checked by tests
+      against frozen copies of each format; `hermetic = "1.2"` in a file
+      says which version it needs
+
+## Next
+
+- [ ] Signed Windows builds (needs a code-signing certificate)
+- [ ] gRPC requests (they need the service's `.proto` files or server
+      reflection)
+- [ ] WebSocket and GraphQL subscriptions in Bruno collections
 
 ## IDE plugins
 

@@ -52,6 +52,11 @@ headers = { content-type = "application/json" }
 body_contains = "Ada"
 ```
 
+A file may start with the version of Hermetic it needs, `hermetic = "1.2"`:
+an older Hermetic then says so instead of failing on a key it doesn't
+know. Files written for 1.0 keep working
+([What stays the same](stability.md)).
+
 Tests run in order, top to bottom. A test that fails doesn't stop the
 others, but values it would have saved are not set, so tests that need
 them are reported as skipped.

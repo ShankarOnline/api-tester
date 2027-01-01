@@ -2,7 +2,9 @@ name: Release
 
 # Pushing a version tag (v0.1.0 …) builds the desktop app and the CLI for
 # Windows, macOS and Linux (x64 and ARM64) and attaches them to a draft
-# pre-release, which is published by hand once checked.
+# release (a pre-release for 0.x tags), which is published by hand once
+# checked. The Release extras workflow then adds checksums, SBOMs and
+# attestations.
 on:
   push:
     tags: ['v*']
@@ -28,7 +30,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --prerelease --title "Hermetic $TAG" --notes-file .github/release-notes.md
+            # 0.x versions were previews; from 1.0 a release is a release.
+            case "$TAG" in v0.*) pre=--prerelease ;; *) pre= ;; esac
+            gh release create "$TAG" --draft $pre --title "Hermetic $TAG" --notes-file .github/release-notes.md
           fi
           id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
           # Without an id, tauri-action builds but silently uploads nothing.

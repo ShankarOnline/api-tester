@@ -1,0 +1,13 @@
+# A collection's settings as they were in 1.0. Frozen: see ../everything.toml.
+
+name = "Compat"
+headers = { Accept = "application/json" }
+
+[vars]
+base_url = "http://127.0.0.1:3000"
+
+[env.local]
+base_url = "http://localhost:3000"
+
+[auth]
+bearer = "{{token}}"

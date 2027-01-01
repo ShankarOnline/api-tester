@@ -20,6 +20,10 @@ use crate::vars::{self, Vars};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TestFile {
+    /// The oldest Hermetic that can run this file, like "1.2": set it
+    /// when the file uses something newer, and an older Hermetic says
+    /// which version is needed.
+    pub hermetic: Option<String>,
     /// Variables every test in this file can use as `{{name}}`.
     #[serde(default)]
     pub vars: Vars,
@@ -39,6 +43,24 @@ pub struct TestFile {
     /// request using one that nothing sets is skipped, not refused.
     #[serde(skip)]
     pub bruno: bool,
+}
+
+/// Checks a file's `hermetic = "1.2"` against this program's version.
+fn check_version(needs: &str) -> Result<()> {
+    let numbers = |text: &str| -> Option<(u64, u64)> {
+        let mut parts = text.trim().split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next().map_or(Some(0), |m| m.parse().ok())?;
+        Some((major, minor))
+    };
+    let Some(wanted) = numbers(needs) else {
+        bail!("`hermetic` is the version this file needs, like \"1.2\", not {needs:?}");
+    };
+    let this = env!("CARGO_PKG_VERSION");
+    if numbers(this).is_some_and(|have| have < wanted) {
+        bail!("this file needs Hermetic {needs} or later; this is Hermetic {this}");
+    }
+    Ok(())
 }
 
 /// Where the webhook catcher listens. Tests reach it as `{{catcher}}`.
@@ -267,6 +289,7 @@ impl TestFile {
                 .with_context(|| format!("in {:?}", case.name))?;
         }
         Ok(TestFile {
+            hermetic: None,
             vars,
             env,
             catcher: None,
@@ -320,6 +343,13 @@ impl TestFile {
 
     /// Parses a test file whose `replay` paths are relative to `dir`.
     pub fn parse_in(text: &str, dir: &Path) -> Result<Self> {
+        // First, and leniently: a file made for a newer Hermetic should
+        // say so, not fail on the first key this one doesn't know.
+        if let Ok(toml::Value::Table(top)) = toml::from_str::<toml::Value>(text)
+            && let Some(needs) = top.get("hermetic")
+        {
+            check_version(needs.as_str().unwrap_or_default())?;
+        }
         let mut file: TestFile = toml::from_str(text)?;
         if file.tests.is_empty() {
             bail!("no [[test]] entries found");

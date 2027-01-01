@@ -12,11 +12,12 @@
   import SecretsAsk from "./lib/SecretsAsk.svelte";
   import { asking } from "./lib/secrets.svelte";
   import TextEditor from "./lib/TextEditor.svelte";
+  import Help from "./lib/Help.svelte";
 
   /** Which screen shows: remembered between runs. */
-  type Mode = "webhooks" | "tests" | "collections" | "editor";
+  type Mode = "webhooks" | "tests" | "collections" | "editor" | "help";
   const savedMode = localStorage.getItem("mode");
-  let mode = $state<Mode>(savedMode === "tests" || savedMode === "collections" || savedMode === "editor" ? savedMode : "webhooks");
+  let mode = $state<Mode>(savedMode === "tests" || savedMode === "collections" || savedMode === "editor" || savedMode === "help" ? savedMode : "webhooks");
   $effect(() => localStorage.setItem("mode", mode));
 
   let host = $state("127.0.0.1");
@@ -103,6 +104,7 @@
   // The menu bar's items that the page does (see src-tauri/src/menu.rs).
   let collections: CollectionView;
   let editor: TextEditor;
+  let help: Help;
   let showAbout = $state(false);
   /** The editor has unsaved files: quitting asks first (the Rust side
    * only holds the window then). */
@@ -113,6 +115,14 @@
     const stopListening = listen<string>("menu", (event) => {
       const id = event.payload;
       if (id.startsWith("view:")) mode = id.slice(5) as Mode;
+      else if (id.startsWith("doc:")) {
+        // A Help menu page: shown from the handbook inside the app.
+        mode = "help";
+        void help.open(id.slice(4));
+      } else if (id === "help:save-handbook") {
+        mode = "help";
+        void help.saveAll();
+      }
       else if (id === "file:open-collection") {
         mode = "collections";
         void collections.openCollection();
@@ -213,6 +223,7 @@
         <button type="button" role="tab" aria-selected={mode === "tests"} onclick={() => (mode = "tests")}>Tests</button>
         <button type="button" role="tab" aria-selected={mode === "collections"} onclick={() => (mode = "collections")}>Collections</button>
         <button type="button" role="tab" aria-selected={mode === "editor"} onclick={() => (mode = "editor")}>Editor</button>
+        <button type="button" role="tab" aria-selected={mode === "help"} onclick={() => (mode = "help")}>Help</button>
       </div>
     </div>
 
@@ -293,6 +304,7 @@
   <TestsView hidden={mode !== "tests"} />
   <CollectionView bind:this={collections} hidden={mode !== "collections"} />
   <TextEditor bind:this={editor} active={mode === "editor"} bind:unsaved onquit={quit} />
+  <Help bind:this={help} hidden={mode !== "help"} />
   {#if showAbout}<About onclose={() => (showAbout = false)} />{/if}
   {#if asking.answer}<SecretsAsk />{/if}
 </div>

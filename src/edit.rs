@@ -947,4 +947,17 @@ path = "/hooks/users"
             "{saved}"
         );
     }
+
+    /// A key the editor doesn't show, like the version a file needs,
+    /// stays where it is through a save.
+    #[test]
+    fn keeps_the_version_line() {
+        let text = "hermetic = \"1.0\"\n\n[[test]]\nname = \"a\"\nurl = \"/a\"\n";
+        let mut doc = read(text).unwrap();
+        assert_eq!(apply(text, &doc).unwrap(), text);
+        doc.tests[0].url = "/b".into();
+        let saved = apply(text, &doc).unwrap();
+        assert!(saved.starts_with("hermetic = \"1.0\"\n"), "{saved}");
+        assert!(saved.contains("url = \"/b\""), "{saved}");
+    }
 }

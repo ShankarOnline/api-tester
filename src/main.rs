@@ -47,6 +47,20 @@ enum Command {
     /// Keep a secret in the operating system's keychain, for
     /// {{keychain.NAME}} in requests: in no file, so never committed.
     Keychain(KeychainArgs),
+    /// Read the handbook: all of Hermetic's documentation, for this
+    /// version, kept inside the program, so it needs no network. With no
+    /// page it lists the pages; `--out FILE` writes them all as one HTML
+    /// file (print it from a browser to get a PDF).
+    Manual(ManualArgs),
+}
+
+#[derive(Args)]
+struct ManualArgs {
+    /// The page to print, like `auth` or `test-files`.
+    page: Option<String>,
+    /// Write the whole handbook as one HTML file (`-` prints it).
+    #[arg(short, long, value_name = "FILE", conflicts_with = "page")]
+    out: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -285,6 +299,7 @@ async fn main() -> Result<ExitCode> {
         Command::Mock(args) => mock(args).await.map(|()| ExitCode::SUCCESS),
         Command::Secrets(args) => secrets(args),
         Command::Keychain(args) => keychain(args),
+        Command::Manual(args) => manual(&args).map(|()| ExitCode::SUCCESS),
     };
     match result {
         // The reader went away (e.g. `| head`): not an error for us.
@@ -457,6 +472,54 @@ fn keychain(args: KeychainArgs) -> Result<ExitCode> {
             }
         }
     }
+}
+
+/// `hermetic manual`: the handbook that is compiled into the program.
+fn manual(args: &ManualArgs) -> Result<()> {
+    use hermetic::manual;
+    let mut out = io::stdout().lock();
+    if let Some(file) = &args.out {
+        let html = manual::single_file();
+        if file.as_os_str() == "-" {
+            out.write_all(html.as_bytes())?;
+            return Ok(());
+        }
+        std::fs::write(file, html)
+            .with_context(|| format!("could not write {}", file.display()))?;
+        writeln!(
+            out,
+            "Wrote {} ({} pages). Open it in a browser; print it there for a PDF.",
+            file.display(),
+            manual::contents().len()
+        )?;
+        return Ok(());
+    }
+    if let Some(name) = &args.page {
+        let text = manual::markdown(name).with_context(|| {
+            format!("there is no page \"{name}\": `hermetic manual` lists the pages")
+        })?;
+        out.write_all(text.as_bytes())?;
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "The Hermetic handbook, version {}:\n",
+        env!("CARGO_PKG_VERSION")
+    )?;
+    for entry in manual::contents() {
+        writeln!(
+            out,
+            "  {:<12} {}",
+            manual::short_name(entry.id),
+            entry.title
+        )?;
+    }
+    writeln!(
+        out,
+        "\nhermetic manual PAGE        prints a page (try: hermetic manual readme | less)\n\
+         hermetic manual --out FILE  writes every page as one HTML file"
+    )?;
+    Ok(())
 }
 
 /// `hermetic secrets`: lists what looks like a secret written out.

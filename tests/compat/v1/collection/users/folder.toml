@@ -1,0 +1,11 @@
+# A folder's settings as they were in 1.0. Frozen.
+
+name = "Users"
+headers = { X-Team = "core" }
+
+[vars]
+token = "folder-token"
+
+[auth.basic]
+username = "ada"
+password = "{{token}}"

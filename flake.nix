@@ -24,9 +24,15 @@
           craneLib = crane.mkLib pkgs;
           # The CLI and library only: the desktop app in app/ is a separate
           # Cargo project, so editing it never changes (or rebuilds) these.
+          # Cargo's own files, the frozen format files the tests load, and
+          # the Markdown pages compiled in as the handbook.
           src = pkgs.lib.cleanSourceWith {
-            src = craneLib.cleanCargoSource ./.;
-            filter = path: _type: !(pkgs.lib.hasPrefix (toString ./app) path);
+            src = pkgs.lib.cleanSource ./.;
+            filter =
+              path: type:
+              !(pkgs.lib.hasPrefix (toString ./app) path)
+              && (craneLib.filterCargoSources path type || pkgs.lib.hasInfix "/tests/compat/" path
+                || pkgs.lib.hasSuffix ".md" path);
           };
           common = {
             inherit src;
@@ -94,7 +100,11 @@
             inherit version;
             src = fs.toSource {
               root = ./.;
-              fileset = fs.unions [ ./Cargo.toml ./Cargo.lock ./src ./samples ./app/src-tauri ];
+              fileset = fs.unions [
+                ./Cargo.toml ./Cargo.lock ./src ./samples ./app/src-tauri
+                # The handbook's pages, compiled into the engine.
+                ./README.md ./SECURITY.md ./PRINCIPLES.md ./ROADMAP.md ./THIRD_PARTY.md ./docs
+              ];
             };
             cargoToml = ./app/src-tauri/Cargo.toml;
             cargoLock = ./app/src-tauri/Cargo.lock;

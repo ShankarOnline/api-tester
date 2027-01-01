@@ -1,0 +1,3 @@
+# The frozen format files are compared byte for byte in tests: the same
+# line endings on every system.
+tests/compat/** text eol=lf

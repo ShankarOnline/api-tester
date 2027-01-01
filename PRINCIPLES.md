@@ -38,6 +38,11 @@ true of the code today.
   Update checks, if ever added, are off until you turn them on.
 - Collections live in your repository; access control is whatever your git
   host already has.
+- **The documentation is inside the program.** The whole handbook comes
+  with the app (its Help screen) and the CLI (`hermetic manual`), for the
+  version you have. Reading it needs no internet and no data allowance:
+  nobody should need a connection they don't have, or can't afford, to
+  learn the tool they already installed.
 
 ## 3. Secure by design (OWASP)
 

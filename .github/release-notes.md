@@ -1,12 +1,14 @@
-A preview of **Hermetic**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Formats may still change; feedback is welcome.
+**Hermetic 1.0**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Free and open source, no account, no telemetry.
 
-**New in 0.8: git in the app, GraphQL and WebSocket.**
+**New in 1.0: stable.**
 
-- **Git in the app**: the branch chip opens a panel with the changed files and their diffs, commit (checked for secrets first), pull and push. It runs the git you have installed, so your name, signing, hooks and credentials apply.
-- **GraphQL tests** in `.toml` files: `graphql` and `variables`. A response with `errors` fails the test without you asking.
-- **WebSocket tests**: a `ws://` or `wss://` URL with `send` and `receive`; the messages that come back are checked like a response body.
+- **Your files keep working.** Test files, collections, suites, fixtures, cassettes and the `hermetic` commands are stable: what works with 1.0 works with every 1.x version. The promise, and what it covers, is in [docs/stability.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/stability.md). It is checked on every build against frozen copies of each format.
+- **Help inside the app.** The whole handbook is built in: press F1 or open the Help screen, search it, and follow links between pages, with no network. *Save as HTML…* writes it as one file. On the command line, `hermetic manual` lists the pages, `hermetic manual auth` prints one, and `hermetic manual --out handbook.html` writes them all. It is also attached here as `hermetic-handbook-….html` and `.pdf`.
+- `hermetic = "1.2"` at the top of a test file says which version it needs, so an older Hermetic says so clearly.
+- **Check what you download**: every release has `SHA256SUMS`, a signed attestation for each file (`gh attestation verify FILE --repo ShankarOnline/hermetic`) and bills of materials (`*.cdx.json`). Dependencies are checked for known vulnerabilities and licences on every change. See [SECURITY.md](https://github.com/ShankarOnline/hermetic/blob/main/SECURITY.md#checking-a-download).
+- **Nix**: `nix run github:ShankarOnline/hermetic#app` builds and runs the desktop app; `nix run github:ShankarOnline/hermetic` the CLI.
 
-See [docs/git.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/git.md) and [docs/test-files.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/test-files.md).
+**Also in 0.8:** git in the app (changed files, diffs, commit, pull, push), GraphQL tests (`graphql`, `variables`) and WebSocket tests (`send`, `receive`) in `.toml` files.
 
 **Also in 0.7:** imports from Insomnia, Hoppscotch and HAR; OAuth 2 sign-in in the browser (PKCE); secrets kept out of git (`.env`, the system keychain, `hermetic secrets`, the app asking before a save); and response queries (JSONPath in tests, `res('..items[?].id', fn)` in scripts, a filter box, `hermetic send --filter`).
 

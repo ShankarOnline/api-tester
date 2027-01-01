@@ -1,0 +1,28 @@
+{
+  "hermetic_cassette": 1,
+  "interactions": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "http://127.0.0.1:3000/users?notify=no",
+        "headers": { "content-type": "application/json" },
+        "body": "{\"name\":\"Ada\"}"
+      },
+      "response": {
+        "status": 201,
+        "headers": [["content-type", "application/json"]],
+        "body": "{\"id\":7,\"name\":\"Ada\"}"
+      },
+      "webhook": {
+        "method": "POST",
+        "path": "/hooks/users",
+        "headers": [["content-type", "application/json"]],
+        "body": "{\"type\":\"user.created\"}"
+      }
+    },
+    {
+      "request": { "method": "GET", "url": "http://127.0.0.1:3000/users/7" },
+      "response": { "status": 200, "body": "{\"id\":7}" }
+    }
+  ]
+}

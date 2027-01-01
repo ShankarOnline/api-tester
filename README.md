@@ -11,8 +11,9 @@ all offline. No account, no cloud, no telemetry.
 It comes as a command-line tool (`hermetic`) and a desktop app for Windows,
 macOS and Linux (including 64-bit Raspberry Pi OS).
 
-> **Preview.** Hermetic is young (version 0.8). The file formats may still
-> change. Feedback and issues are welcome.
+> **Version 1.0.** The file formats and commands are stable: what works
+> with 1.0 keeps working with every 1.x version. See
+> [What stays the same](docs/stability.md). Feedback and issues are welcome.
 
 ## Download
 
@@ -65,8 +66,14 @@ bills of materials (`*.cdx.json`): see
 - **Git:** the branch chip opens a panel with the changed files and their
   diffs, commit (checked for secrets first), pull and push, using the git
   you have installed. See [docs/git.md](docs/git.md).
-- **Menus:** File, Edit, View and Help, as a desktop app has: Ctrl+1 to 4
-  switch screens, Help opens the docs, and About shows the version.
+- **Menus:** File, Edit, View and Help, as a desktop app has: Ctrl+1 to 5
+  switch screens, and About shows the version.
+- **Help, built in:** the whole handbook (this page and everything in
+  `docs/`) is inside the app, for the version you run: F1 or the Help
+  screen, with search, and no network needed. *Save as HTML…* writes it
+  as one file to keep, send or print to PDF. On the command line,
+  `hermetic manual --out handbook.html` writes the same file. Each release also has it as
+  `hermetic-handbook-….html` and `.pdf`.
 
 ## The CLI
 
@@ -182,6 +189,22 @@ variables, environments, headers and auth that every file below shares. The
 Collections screen opens it like a Bruno collection, and its ⚙ buttons edit
 a collection's or folder's settings in any of the formats. See
 [Collections](docs/test-files.md#collections-a-folder-of-test-files).
+
+### The handbook, offline
+
+All of this documentation is inside the program, so it can be read with no
+internet, for exactly the version you have:
+
+```sh
+hermetic manual                      # the list of pages
+hermetic manual auth                 # print a page (add `| less` to scroll)
+hermetic manual --out handbook.html  # every page as one HTML file
+```
+
+The desktop app has the same pages on its Help screen (F1). Online or
+offline is your choice: *Read online* there opens the newest version of a
+page in your browser, and each release has the handbook to download as
+one HTML file and as a PDF.
 
 ## Build from source
 

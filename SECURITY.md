@@ -53,7 +53,8 @@ changed here.
 
 ## Supported versions
 
-Hermetic is in preview: fixes go into the latest release only.
+Fixes go into the latest release. Updating within 1.x is safe: your files
+and commands keep working ([What stays the same](docs/stability.md)).
 
 ## Scope
 

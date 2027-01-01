@@ -1,0 +1,10 @@
+# A webhook fixture as `hermetic catch --record` wrote it in 1.0. Frozen:
+# see everything.toml.
+
+method = "POST"
+path = "/hooks/payments?attempt=1"
+body = '{"id":"evt_001","type":"payment.succeeded"}'
+
+[headers]
+content-type = "application/json"
+x-examplepay-signature = "t=1767225600,v1=made-up"
