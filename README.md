@@ -189,10 +189,18 @@ With [Nix](https://nixos.org) (flakes):
 
 ```sh
 nix build                      # the CLI, in ./result/bin/hermetic
+nix build .#app                # the desktop app (Linux), in ./result/bin/hermetic-app
 nix flake check                # tests, clippy and formatting
 nix develop .#app              # a shell for the desktop app
 cd app && bun install && cargo tauri dev
 ```
+
+Or run either straight from GitHub, with nothing cloned:
+`nix run github:ShankarOnline/hermetic -- test api.toml` for the CLI and
+`nix run github:ShankarOnline/hermetic#app` for the app. Both are built in
+the Nix sandbox with no network, from pinned inputs: the Rust crates from
+the `Cargo.lock` files and the app's JavaScript packages from
+`app/bun.nix` (made from `bun.lock` by `.github/scripts/bun-nix.ts`).
 
 Without Nix you need Rust (stable) and, for the app, [Bun](https://bun.sh) and
 the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your

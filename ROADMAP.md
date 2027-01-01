@@ -185,7 +185,8 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       `bun audit`), and again every week; with each release, CycloneDX
       SBOMs, `SHA256SUMS` and a signed attestation for every download
 - [ ] Signed Windows builds (needs a code-signing certificate)
-- [ ] Nix packaging for the desktop app (crane + bun2nix)
+- [x] **Nix package for the desktop app** (`nix build .#app`): crane for
+      the Rust side, bun2nix for the JavaScript packages, no network
 - [ ] **v1.0**: file formats stable, with a promise not to break them
 - [ ] After 1.0: gRPC requests (they need the service's `.proto` files or
       server reflection)
