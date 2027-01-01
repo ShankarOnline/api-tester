@@ -75,8 +75,9 @@ request kinds below that it can't run yet, and runs everything else:
 
 - **Assertions** whose left side is JavaScript rather than `res.status`,
   `res.headers.NAME` or a `res.body` path: write them as a `test()`.
-- **Auth**: OAuth 1 and 2, Digest, NTLM, AWS Signature, WSSE, Akamai
-  EdgeGrid.
+- **Auth**: OAuth 1, OAuth 2's browser grants, NTLM, WSSE and Akamai
+  EdgeGrid. Basic, Bearer, API key, Digest, OAuth 2 (client credentials
+  and password) and AWS Signature v4 are sent: see [auth.md](auth.md).
 - **Bodies**: multipart forms and files.
 - **gRPC and WebSocket requests** are skipped.
 - Secret environment variables (`vars:secret`) live in the Bruno app, not

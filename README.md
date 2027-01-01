@@ -125,6 +125,10 @@ sandbox with no files, network or processes; Developer Mode (`--dev`) lets
 a script be an external command in any language. See
 [docs/scripts.md](docs/scripts.md).
 
+**Auth**: Basic, Bearer, API keys, Digest, OAuth 2 (client credentials and
+password, the token fetched once a run) and AWS Signature v4, set on a
+request, folder or collection. See [docs/auth.md](docs/auth.md).
+
 **Coming from Postman?** `hermetic import` (or **Import…** in the app) turns
 a Postman collection and its environments, or an OpenAPI description, into
 a Bruno collection, scripts and all. See [docs/import.md](docs/import.md).

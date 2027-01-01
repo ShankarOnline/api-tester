@@ -207,6 +207,9 @@ pub struct TestCase {
     /// Basic auth (username, password), encoded once variables are filled in.
     #[serde(skip)]
     pub basic_auth: Option<(String, String)>,
+    /// Digest, OAuth 2 or AWS Signature auth, done as it is sent.
+    #[serde(skip)]
+    pub auth: Option<crate::auth::Auth>,
     /// What Hermetic can't do yet for this request, told when it's loaded.
     #[serde(skip)]
     pub notes: Vec<String>,
@@ -477,6 +480,7 @@ impl TestCase {
             vars: Vars::new(),
             form: Vec::new(),
             basic_auth: None,
+            auth: None,
             notes: Vec::new(),
             script: ScriptToml::default(),
             scripts: Scripts::default(),
@@ -590,6 +594,11 @@ impl TestCase {
         if let Some((user, password)) = &mut self.basic_auth {
             f(Text(user))?;
             f(Text(password))?;
+        }
+        if let Some(auth) = &mut self.auth {
+            for text in auth.texts_mut() {
+                f(Text(text))?;
+            }
         }
         Ok(())
     }

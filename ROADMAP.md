@@ -131,10 +131,10 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       and OpenAPI 3 files, into Bruno collections, with `hermetic import` or
       Import… in the app. See
       [docs/import.md](docs/import.md).
-- [ ] **More auth**: Digest, OAuth 2 (client credentials and password
+- [x] **More auth**: Digest, OAuth 2 (client credentials and password
       grants, the token fetched once per run) and AWS Signature v4, in Bruno
-      and OpenCollection files and the app's Auth tab (ports
-      `bruno-requests`)
+      and OpenCollection files and the app's Auth tab. See
+      [docs/auth.md](docs/auth.md).
 
 ## Then: v0.6 to v1.0
 

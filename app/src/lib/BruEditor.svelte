@@ -3,6 +3,7 @@
   import KvTable from "./KvTable.svelte";
   import ResponsePane from "./ResponsePane.svelte";
   import UrlInput from "./UrlInput.svelte";
+  import AuthExtra from "./AuthExtra.svelte";
   import type { BruOpened, BruRequest, Exchange, Kv } from "./types";
 
   // One request of a Bruno collection, with Bruno's tabs. It edits the
@@ -178,6 +179,12 @@
     basic: ["username", "password"],
     bearer: ["token"],
     apikey: ["key", "value", "placement"],
+    digest: ["username", "password"],
+    oauth2: ["grant_type", "access_token_url", "client_id", "client_secret", "scope", "credentials_placement", "token_placement", "token_header_prefix"],
+    awsv4: ["accessKeyId", "secretAccessKey", "sessionToken", "service", "region"],
+  };
+  const DEFAULTS: Record<string, string> = {
+    placement: "header", grant_type: "client_credentials", credentials_placement: "body", token_placement: "header", token_header_prefix: "Bearer",
   };
   // Switching mode starts from that mode's fields (the old mode's block
   // stays in the file, as Bruno keeps it).
@@ -186,7 +193,7 @@
     if (!req) return;
     if (lastAuthMode && req.auth_mode !== lastAuthMode) {
       req.auth = (AUTH_FIELDS[req.auth_mode] ?? []).map((name) => ({
-        name, value: name === "placement" ? "header" : "", enabled: true,
+        name, value: DEFAULTS[name] ?? "", enabled: true,
       }));
     }
     lastAuthMode = req.auth_mode;
@@ -199,6 +206,7 @@
   ];
   const authModes: [string, string][] = [
     ["inherit", "Inherit from folder"], ["none", "No auth"], ["basic", "Basic"], ["bearer", "Bearer token"], ["apikey", "API key"],
+    ["digest", "Digest"], ["oauth2", "OAuth 2"], ["awsv4", "AWS Signature v4"],
   ];
 
   const counts = $derived(
@@ -342,6 +350,8 @@
                   </select>
                 </label>
               </div>
+            {:else if ["digest", "oauth2", "awsv4"].includes(req.auth_mode)}
+              <AuthExtra mode={req.auth_mode} bind:rows={req.auth} />
             {:else if req.auth_mode === "inherit"}
               <p class="hint">Uses the auth of the folder (or the collection) this request is in.</p>
             {:else if req.auth_mode !== "none"}

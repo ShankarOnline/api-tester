@@ -145,6 +145,38 @@ fn auth(value: Option<&Value>) -> (String, Option<Block>) {
                 },
             ),
         ],
+        // OpenCollection nests OAuth 2's fields; .bru keeps them flat.
+        "oauth2" => {
+            let at = |path: &[&str]| -> String {
+                let mut v = Some(value);
+                for k in path {
+                    v = v.and_then(|x| x.get(*k));
+                }
+                text(v)
+            };
+            let grant = match at(&["flow"]).as_str() {
+                "resource_owner_password_credentials" => "password".to_string(),
+                other => other.to_string(),
+            };
+            let placement = value.get("tokenConfig").and_then(|t| t.get("placement"));
+            let (token_placement, prefix) = match placement {
+                Some(p) if p.get("query").is_some() => ("url", String::new()),
+                Some(p) => ("header", text(p.get("header"))),
+                None => ("header", String::new()),
+            };
+            vec![
+                Pair::new("grant_type", grant),
+                Pair::new("access_token_url", at(&["accessTokenUrl"])),
+                Pair::new("username", at(&["resourceOwner", "username"])),
+                Pair::new("password", at(&["resourceOwner", "password"])),
+                Pair::new("client_id", at(&["credentials", "clientId"])),
+                Pair::new("client_secret", at(&["credentials", "clientSecret"])),
+                Pair::new("scope", at(&["scope"])),
+                Pair::new("credentials_placement", at(&["credentials", "placement"])),
+                Pair::new("token_placement", token_placement),
+                Pair::new("token_header_prefix", prefix),
+            ]
+        }
         // Every other mode: its plain fields as they are.
         _ => value
             .as_object()
@@ -650,6 +682,54 @@ fn auth_value(mode: &str, rows: &[Kv], old: Option<&Value>) -> Option<Value> {
             };
             map.insert("placement".into(), placement.into());
         }
+        "oauth2" => {
+            let grant = field("grant_type");
+            let flow = if grant == "password" {
+                "resource_owner_password_credentials".to_string()
+            } else if grant.is_empty() {
+                "client_credentials".to_string()
+            } else {
+                grant.clone()
+            };
+            map.insert("flow".into(), flow.into());
+            let put = |map: &mut Map<String, Value>, k: &str, v: String| {
+                if v.is_empty() {
+                    map.remove(k);
+                } else {
+                    map.insert(k.into(), v.into());
+                }
+            };
+            put(&mut map, "accessTokenUrl", field("access_token_url"));
+            put(&mut map, "scope", field("scope"));
+            let mut credentials = Map::new();
+            put(&mut credentials, "clientId", field("client_id"));
+            put(&mut credentials, "clientSecret", field("client_secret"));
+            put(
+                &mut credentials,
+                "placement",
+                field("credentials_placement"),
+            );
+            map.insert("credentials".into(), Value::Object(credentials));
+            if grant == "password" {
+                let mut owner = Map::new();
+                put(&mut owner, "username", field("username"));
+                put(&mut owner, "password", field("password"));
+                map.insert("resourceOwner".into(), Value::Object(owner));
+            } else {
+                map.remove("resourceOwner");
+            }
+            let placement = if field("token_placement") == "url" {
+                serde_json::json!({ "query": "access_token" })
+            } else {
+                serde_json::json!({ "header": field("token_header_prefix") })
+            };
+            let mut token = match map.get("tokenConfig") {
+                Some(Value::Object(t)) => t.clone(),
+                _ => Map::new(),
+            };
+            token.insert("placement".into(), placement);
+            map.insert("tokenConfig".into(), Value::Object(token));
+        }
         _ => {
             map.insert("type".into(), mode.into());
             for row in rows {
@@ -1124,6 +1204,32 @@ docs: Makes a user.
             out,
             "info:\n  name: Health\n  type: http\n  seq: 3\n\nhttp:\n  method: GET\n  url: \"{{host}}/health\"\n  auth: inherit\n\nruntime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n"
         );
+    }
+
+    #[test]
+    fn oauth2_in_yaml() {
+        let yaml = "info:\n  name: T\n  type: http\nhttp:\n  method: GET\n  url: x\n  auth:\n    type: oauth2\n    flow: resource_owner_password_credentials\n    accessTokenUrl: https://a/token\n    credentials:\n      clientId: app\n      clientSecret: s\n    resourceOwner:\n      username: ada\n      password: pw\n    tokenConfig:\n      placement:\n        header: Token\n";
+        let bru = to_bru(yaml).unwrap();
+        let block = bru.block("auth:oauth2").unwrap();
+        assert_eq!(block.get("grant_type").as_deref(), Some("password"));
+        assert_eq!(block.get("client_id").as_deref(), Some("app"));
+        assert_eq!(block.get("username").as_deref(), Some("ada"));
+        assert_eq!(block.get("token_header_prefix").as_deref(), Some("Token"));
+        // Written back, it keeps OpenCollection's shape.
+        let mut r = BruRequest::read(&bru, "T");
+        r.auth
+            .iter_mut()
+            .find(|k| k.name == "client_id")
+            .unwrap()
+            .value = "app2".into();
+        let out = apply(yaml, &r).unwrap().unwrap();
+        assert!(
+            out.contains("flow: resource_owner_password_credentials"),
+            "{out}"
+        );
+        assert!(out.contains("clientId: app2"), "{out}");
+        assert!(out.contains("header: Token"), "{out}");
+        assert!(!out.contains("client_id"), "{out}");
     }
 
     #[test]

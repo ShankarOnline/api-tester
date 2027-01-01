@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import KvTable from "./KvTable.svelte";
+  import AuthExtra from "./AuthExtra.svelte";
   import type { FolderSettings, SettingsOpened } from "./types";
 
   // A collection's or folder's shared settings: the headers, variables and
@@ -76,12 +77,20 @@
     if (row) row.value = value;
     else settings.auth.push({ name: field, value, enabled: true });
   }
-  const AUTH_FIELDS: Record<string, string[]> = { basic: ["username", "password"], bearer: ["token"], apikey: ["key", "value", "placement"] };
+  const AUTH_FIELDS: Record<string, string[]> = {
+    basic: ["username", "password"], bearer: ["token"], apikey: ["key", "value", "placement"],
+    digest: ["username", "password"],
+    oauth2: ["grant_type", "access_token_url", "client_id", "client_secret", "scope", "credentials_placement", "token_placement", "token_header_prefix"],
+    awsv4: ["accessKeyId", "secretAccessKey", "sessionToken", "service", "region"],
+  };
+  const DEFAULTS: Record<string, string> = {
+    placement: "header", grant_type: "client_credentials", credentials_placement: "body", token_placement: "header", token_header_prefix: "Bearer",
+  };
   let lastMode = "";
   $effect(() => {
     if (!settings) return;
     if (lastMode && settings.auth_mode !== lastMode) {
-      settings.auth = (AUTH_FIELDS[settings.auth_mode] ?? []).map((f) => ({ name: f, value: f === "placement" ? "header" : "", enabled: true }));
+      settings.auth = (AUTH_FIELDS[settings.auth_mode] ?? []).map((f) => ({ name: f, value: DEFAULTS[f] ?? "", enabled: true }));
     }
     lastMode = settings.auth_mode;
   });
@@ -90,7 +99,7 @@
   const authModes = $derived<[string, string][]>([
     ...(opened?.top ? [] : ([["inherit", "Inherit from the folder above"]] as [string, string][])),
     ["none", "No auth"], ["basic", "Basic"], ["bearer", "Bearer token"],
-    ...(toml ? [] : ([["apikey", "API key"]] as [string, string][])),
+    ...(toml ? [] : ([["apikey", "API key"], ["digest", "Digest"], ["oauth2", "OAuth 2"], ["awsv4", "AWS Signature v4"]] as [string, string][])),
   ]);
   const tabs = $derived<[typeof tab, string, number][]>(
     settings
@@ -163,6 +172,8 @@
               </select>
             </label>
           </div>
+        {:else if ["digest", "oauth2", "awsv4"].includes(settings.auth_mode)}
+          <AuthExtra mode={settings.auth_mode} bind:rows={settings.auth} />
         {/if}
         <p class="hint">Requests set to inherit auth use this{toml ? "; a test sending its own Authorization header keeps it" : ""}.</p>
       {:else if tab === "envs"}

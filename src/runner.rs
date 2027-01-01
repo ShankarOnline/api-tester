@@ -398,16 +398,20 @@ async fn run_case(
     if let Some(c) = catcher.as_deref_mut() {
         while c.requests.try_recv().is_ok() {}
     }
-    let prepared = match prepare(&rendered) {
+    let mut prepared = match prepare(&rendered) {
         Ok(p) => p,
         Err(e) => {
             ran.failures.push(format!("{e:#}"));
             return ran;
         }
     };
+    if let Err(e) = crate::auth::before_send(client, rendered.auth.as_ref(), &mut prepared).await {
+        ran.failures.push(format!("{e:#}"));
+        return ran;
+    }
     let sent = script_request_of(&prepared);
     let started = Instant::now();
-    let response = match send(client, prepared).await {
+    let response = match send_authed(client, rendered.auth.as_ref(), prepared).await {
         Ok(r) => r,
         // Could not get a response at all (DNS, refused, timeout...).
         Err(e) => {
@@ -735,7 +739,7 @@ fn describe(expr: &Expr) -> String {
 }
 
 /// A request ready to go: exactly what will be sent.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Prepared {
     pub method: Method,
     pub url: Url,
@@ -797,6 +801,50 @@ pub fn prepare(case: &TestCase) -> Result<Prepared> {
         headers,
         body,
     })
+}
+
+/// Sends the request, and with Digest auth answers the server's 401
+/// challenge by sending it again, signed.
+async fn send_authed(
+    client: &Client,
+    auth: Option<&crate::auth::Auth>,
+    prepared: Prepared,
+) -> Result<Response> {
+    let Some(crate::auth::Auth::Digest { username, password }) = auth else {
+        return send(client, prepared).await;
+    };
+    let retry = prepared.clone();
+    let first = send(client, prepared).await?;
+    let challenge = first
+        .headers
+        .get_all(reqwest::header::WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.trim_start().starts_with("Digest"))
+        .map(str::to_string);
+    let (401, Some(challenge)) = (first.status, challenge) else {
+        return Ok(first);
+    };
+    let mut uri = retry.url.path().to_string();
+    if let Some(q) = retry.url.query() {
+        uri = format!("{uri}?{q}");
+    }
+    let Some(answer) = crate::auth::digest_answer(
+        username,
+        password,
+        &challenge,
+        retry.method.as_str(),
+        &uri,
+        &crate::auth::cnonce(),
+    ) else {
+        return Ok(first);
+    };
+    let mut retry = retry;
+    retry.headers.insert(
+        reqwest::header::AUTHORIZATION,
+        HeaderValue::try_from(answer)?,
+    );
+    send(client, retry).await
 }
 
 /// Sends one test's request and collects the response.
@@ -861,7 +909,8 @@ pub async fn send_one(client: &Client, case: &TestCase, vars: &Vars) -> Result<E
         anyhow::bail!("not sent: {why}");
     }
     let case = scripted.render(&vars)?;
-    let prepared = prepare(&case)?;
+    let mut prepared = prepare(&case)?;
+    crate::auth::before_send(client, case.auth.as_ref(), &mut prepared).await?;
     let sent = script_request_of(&prepared);
     let method = prepared.method.to_string();
     let url = prepared.url.to_string();
@@ -871,7 +920,7 @@ pub async fn send_one(client: &Client, case: &TestCase, vars: &Vars) -> Result<E
         .as_deref()
         .map(|b| String::from_utf8_lossy(b).into_owned());
     let started = Instant::now();
-    let response = send(client, prepared).await?;
+    let response = send_authed(client, case.auth.as_ref(), prepared).await?;
     let ms = started.elapsed().as_millis() as u64;
 
     let mut failures = std::mem::take(&mut ran.failures);
@@ -1114,6 +1163,114 @@ expect.json = { "/path" = "/users/7" }
         let out = String::from_utf8(out).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((tally.passed, tally.failed), (2, 0), "{out}");
+    }
+
+    #[tokio::test]
+    async fn oauth2_and_digest_auth() {
+        use axum::Router;
+        use axum::extract::State;
+        use axum::http::HeaderMap as Headers;
+        use axum::routing::{get, post};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const CHALLENGE: &str = r#"Digest realm="test", qop="auth", nonce="abc123", opaque="xyz""#;
+        let tokens = Arc::new(AtomicUsize::new(0));
+        async fn token(State(n): State<Arc<AtomicUsize>>, body: String) -> (StatusCode, String) {
+            n.fetch_add(1, Ordering::SeqCst);
+            if body.contains("grant_type=client_credentials") && body.contains("client_secret=s3") {
+                (
+                    StatusCode::OK,
+                    r#"{"access_token":"tok123","expires_in":3600}"#.into(),
+                )
+            } else {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    r#"{"error":"invalid_client"}"#.into(),
+                )
+            }
+        }
+        async fn me(headers: Headers) -> StatusCode {
+            match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                Some("Bearer tok123") => StatusCode::OK,
+                _ => StatusCode::UNAUTHORIZED,
+            }
+        }
+        async fn digest(headers: Headers) -> (StatusCode, [(&'static str, &'static str); 1]) {
+            let sent = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let cnonce = sent
+                .split("cnonce=\"")
+                .nth(1)
+                .and_then(|c| c.split('"').next())
+                .unwrap_or("");
+            let want =
+                crate::auth::digest_answer("ada", "pw", CHALLENGE, "GET", "/digest?x=1", cnonce);
+            if !cnonce.is_empty() && want.as_deref() == Some(sent) {
+                (StatusCode::OK, [("x-ok", "1")])
+            } else {
+                (StatusCode::UNAUTHORIZED, [("www-authenticate", CHALLENGE)])
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/token", post(token))
+            .route("/me", get(me))
+            .route("/digest", get(digest))
+            .with_state(tokens.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dir = std::env::temp_dir().join(format!("hermetic-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let oauth = "auth {\n  mode: oauth2\n}\n\nauth:oauth2 {\n  grant_type: client_credentials\n  access_token_url: {{host}}/token\n  client_id: app\n  client_secret: {{secret}}\n}\n";
+        let files = [
+            ("bruno.json", r#"{ "version": "1", "name": "a", "type": "collection" }"#.to_string()),
+            ("collection.bru", oauth.to_string()),
+            ("1 Me.bru", "meta {\n  name: Me\n  seq: 1\n}\n\nget {\n  url: {{host}}/me\n  auth: inherit\n}\n\nassert {\n  res.status: eq 200\n}\n".to_string()),
+            ("2 Again.bru", "meta {\n  name: Again\n  seq: 2\n}\n\nget {\n  url: {{host}}/me\n  auth: inherit\n}\n\nassert {\n  res.status: eq 200\n}\n".to_string()),
+            ("3 Digest.bru", "meta {\n  name: Digest\n  seq: 3\n}\n\nget {\n  url: {{host}}/digest?x=1\n  auth: digest\n}\n\nauth:digest {\n  username: ada\n  password: pw\n}\n\nassert {\n  res.status: eq 200\n  res.headers.x-ok: eq \"1\"\n}\n".to_string()),
+        ];
+        for (path, text) in &files {
+            std::fs::write(dir.join(path), text).unwrap_or_else(|_| {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(path), text).unwrap();
+            });
+        }
+        let file = TestFile::load_any(&dir).unwrap();
+        assert!(file.notes.is_empty(), "{:?}", file.notes);
+        let vars: Vars = [
+            ("host".to_string(), Value::from(url.clone())),
+            ("secret".to_string(), Value::from("s3")),
+        ]
+        .into();
+        let mut out = Vec::new();
+        let tally = run_file(&Client::new(), &file, &vars, &mut out)
+            .await
+            .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!((tally.passed, tally.failed), (3, 0), "{out}");
+        // The token was fetched once for both requests.
+        assert_eq!(tokens.load(Ordering::SeqCst), 1);
+
+        // A wrong secret fails with what the token URL said.
+        let vars: Vars = [
+            ("host".to_string(), Value::from(url)),
+            ("secret".to_string(), Value::from("nope")),
+        ]
+        .into();
+        let mut out = Vec::new();
+        run_file(&Client::new(), &file, &vars, &mut out)
+            .await
+            .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("got 401: {\"error\":\"invalid_client\"}"),
+            "{out}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Answers with the path it was asked for, plus an id.

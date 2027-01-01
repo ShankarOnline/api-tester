@@ -549,6 +549,8 @@ enum Auth {
         value: String,
         in_query: bool,
     },
+    /// Digest, OAuth 2 or AWS Signature, done as the request is sent.
+    Sent(crate::auth::Auth),
     /// A mode Hermetic can't do yet.
     Other(String),
 }
@@ -572,7 +574,12 @@ impl Auth {
                 value: get("auth:apikey", "value"),
                 in_query: get("auth:apikey", "placement") == "queryparams",
             },
-            other => Auth::Other(other.to_string()),
+            other => {
+                match crate::auth::Auth::from_fields(other, |k| get(&format!("auth:{other}"), k)) {
+                    Some(auth) => Auth::Sent(auth),
+                    None => Auth::Other(other.to_string()),
+                }
+            }
         }
     }
 }
@@ -658,9 +665,8 @@ fn request(
                 set_header(&mut headers, &key, &value);
             }
         }
-        Some(Auth::Other(mode)) => own_notes.push(format!(
-            "{mode} auth is not sent yet (the Auth tab comes later)"
-        )),
+        Some(Auth::Sent(auth)) => case.auth = Some(auth),
+        Some(Auth::Other(mode)) => own_notes.push(format!("{mode} auth is not sent yet")),
     }
 
     // The body, by the mode the request picked.

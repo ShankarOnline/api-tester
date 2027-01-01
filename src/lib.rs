@@ -2,6 +2,7 @@
 //! and signatures. The `hermetic` command and the desktop app both use it.
 
 pub mod assert;
+pub mod auth;
 pub mod bru;
 pub mod bruno;
 pub mod bruno_edit;
