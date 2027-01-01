@@ -50,6 +50,7 @@ const PAGES: &[Source] = &[
     page!("docs/stability.md", "What stays the same"),
     page!("SECURITY.md", "Security and checking a download"),
     page!("docs/code-signing-policy.md", "Code signing policy"),
+    page!("COPYING.md", "Licence"),
     page!("PRINCIPLES.md", "Principles"),
     page!("ROADMAP.md", "Roadmap"),
     page!("THIRD_PARTY.md", "Third-party notices"),

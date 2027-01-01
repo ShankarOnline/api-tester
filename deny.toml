@@ -23,15 +23,17 @@ version = 2
 yanked = "deny"
 ignore = []
 
-# Hermetic is Apache-2.0. Every dependency must be under a licence that
-# lets it be shipped inside it: permissive ones, and MPL-2.0 (copyleft
-# for its own files only, which we use unchanged).
+# Hermetic is GPL-3.0-or-later. Every dependency must be under a licence
+# that lets it be shipped inside a GPL version 3 program: permissive
+# ones, and MPL-2.0 (copyleft for its own files only, which we use
+# unchanged). The GPL entry is for Hermetic's own two crates.
 [licenses]
 version = 2
 confidence-threshold = 0.9
 # The list covers both crates; neither uses every licence on it.
 unused-allowed-license = "allow"
 allow = [
+    "GPL-3.0-or-later",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "MIT",

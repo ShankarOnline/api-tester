@@ -243,14 +243,15 @@ telemetry at all.
 
 ## Licensing the Bruno port
 
-Bruno is MIT-licensed; Hermetic is Apache-2.0. MIT allows its code to be
-used in a project under another licence, so ported code becomes part of
-Hermetic and is distributed under Apache-2.0, on one condition: Bruno's
+Bruno is MIT-licensed; Hermetic is under the GNU GPL, version 3 or later
+(Apache-2.0 up to version 1.0.0). MIT allows its code to be used in a
+project under another licence, so ported code becomes part of Hermetic
+and is distributed under Hermetic's licence, on one condition: Bruno's
 copyright and MIT notice travel with it. So:
 
-- each ported file starts with both notices: Hermetic's Apache-2.0 header,
-  and "Portions ported from Bruno, Copyright (c) 2022 Anoop M D, Anusree P S
-  and Contributors, MIT License";
+- each ported file says where it came from: "Portions ported from Bruno,
+  Copyright (c) 2022 Anoop M D, Anusree P S and Contributors, MIT
+  License";
 - `THIRD_PARTY.md` lists what was ported from where and holds Bruno's full
   MIT licence text, and it ships with every release.
 

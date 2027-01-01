@@ -33,7 +33,7 @@
     </div>
   </div>
   <p>Hermetic tests APIs and webhooks from plain files you keep in git: Bruno collections, OpenCollection YAML, <code>.http</code> files and TOML. Tests run the same in this app, on the command line and in CI, with no account and no cloud.</p>
-  <p class="small">Open source under the Apache License 2.0. Built with Rust and Tauri {tauri}; it includes work from Bruno and QuickJS-NG, under the MIT License.</p>
+  <p class="small">Free software under the GNU General Public License, version 3 or later. Built with Rust and Tauri {tauri}; it includes work from Bruno and QuickJS-NG, under the MIT License.</p>
   <nav>
     <button type="button" class="link" onclick={() => go("help:site")}>Website</button>
     <button type="button" class="link" onclick={() => go("help:repo")}>Source code</button>

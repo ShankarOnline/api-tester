@@ -250,4 +250,8 @@ app (`app/`, Tauri 2 with Svelte 5) both use it, so they behave the same.
 
 ## License
 
-[Apache License 2.0](LICENSE). Made by [ToggleMinds](https://toggleminds.com).
+[GNU General Public License, version 3 or later](LICENSE): free to use
+for anything, and anyone who shares a changed version shares its source
+too, so improvements stay free. See [COPYING.md](COPYING.md). (Versions up
+to 1.0.0 were released under the Apache License 2.0.) Made by
+[ToggleMinds](https://toggleminds.com).

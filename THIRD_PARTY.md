@@ -1,8 +1,9 @@
 # Third-party code in Hermetic
 
-Hermetic is licensed under the [Apache License 2.0](LICENSE). Some of its
-code is ported from other open-source projects; that code is distributed
-under Apache-2.0 as part of Hermetic, and its original copyright and
+Hermetic is licensed under the [GNU General Public License, version 3 or
+later](LICENSE) (see [COPYING.md](COPYING.md)). Some of its code is
+ported from other open-source projects; that code is distributed under
+Hermetic's licence as part of Hermetic, and its original copyright and
 licence notices are kept here and at the top of each ported file.
 
 ## Bruno

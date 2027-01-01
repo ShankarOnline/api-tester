@@ -10,13 +10,15 @@ true of the code today.
 
 ## 1. Free and open source, for real
 
-- **Licence: Apache-2.0.** It meets all ten criteria of the Open Source
-  Definition (free redistribution, source included, derived works allowed,
-  no discrimination against people, groups or fields of use, and so on), and
-  the FSF lists it as a free software licence compatible with GPLv3. Code
-  ported from Bruno (MIT) becomes part of Hermetic under Apache-2.0, and
-  keeps Bruno's copyright and MIT notice in each ported file and in
-  `THIRD_PARTY.md` **(planned, with the first ported code)**; see
+- **Licence: GNU GPL, version 3 or later** (Apache-2.0 up to version
+  1.0.0). It meets all ten criteria of the Open Source Definition (free
+  redistribution, source included, derived works allowed, no
+  discrimination against people, groups or fields of use, and so on), and
+  it is the FSF's own free software licence. It is a copyleft licence:
+  whoever shares a changed Hermetic shares its source under the same
+  terms, so nobody can turn it into a closed product. Code ported from
+  Bruno (MIT) is part of Hermetic under the GPL, and keeps Bruno's
+  copyright and MIT notice in each ported file and in `THIRD_PARTY.md`; see
   [Licensing the Bruno port](ROADMAP.md#licensing-the-bruno-port).
 - **The four freedoms**, for every user: to **run** Hermetic for any
   purpose, to **study** how it works (all source, in the form we edit it),

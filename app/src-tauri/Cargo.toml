@@ -2,7 +2,7 @@
 name = "hermetic-app"
 version = "1.0.0"
 description = "Hermetic desktop app"
-license = "Apache-2.0"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/ShankarOnline/hermetic"
 edition = "2024"
 # An app, not a crate for crates.io.

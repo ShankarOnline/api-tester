@@ -103,7 +103,7 @@
               fileset = fs.unions [
                 ./Cargo.toml ./Cargo.lock ./src ./samples ./app/src-tauri
                 # The handbook's pages, compiled into the engine.
-                ./README.md ./SECURITY.md ./PRINCIPLES.md ./ROADMAP.md ./THIRD_PARTY.md ./docs
+                ./README.md ./COPYING.md ./SECURITY.md ./PRINCIPLES.md ./ROADMAP.md ./THIRD_PARTY.md ./docs
               ];
             };
             cargoToml = ./app/src-tauri/Cargo.toml;

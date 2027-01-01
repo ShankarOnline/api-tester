@@ -163,7 +163,7 @@ jobs:
         run: |
           dir="hermetic-cli-$TAG-${{ matrix.name }}"
           mkdir "$dir"
-          cp LICENSE README.md "$dir/"
+          cp LICENSE COPYING.md THIRD_PARTY.md README.md "$dir/"
           cp -r samples "$dir/"
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp "target/${{ matrix.target }}/release/hermetic.exe" "$dir/"
