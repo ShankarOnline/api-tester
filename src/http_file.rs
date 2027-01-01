@@ -33,6 +33,10 @@
 //! - Environments from `http-client.env.json` (and
 //!   `http-client.private.env.json`) and from VS Code's
 //!   `rest-client.environmentVariables` setting, with `$shared`.
+//! - Auth: `Authorization: Basic user password`, `Digest user password`
+//!   and `AWS id secret region:.. service:..` (REST Client), and
+//!   `{{$auth.token("id")}}` with OAuth 2 settings in an environment
+//!   (JetBrains).
 //! - Hermetic's own: `# @assert expression operator value`, Bruno's
 //!   assertions, which the other tools read as comments.
 //!
@@ -687,6 +691,7 @@ fn to_test(
     request: &Request,
     dir: &Path,
     file_vars: &BTreeMap<String, String>,
+    oauth: &OAuthConfigs,
 ) -> Result<TestCase> {
     let fill = |s: &str| fill_file_vars(s, file_vars);
     let name = request.display_name();
@@ -703,6 +708,8 @@ fn to_test(
     let mut headers: BTreeMap<String, String> = BTreeMap::new();
     let mut graphql = false;
     let mut basic = None;
+    let mut sent = None;
+    let mut notes = Vec::new();
     for (k, v) in &request.headers {
         // A file variable may hold a whole header line, as REST Client fills
         // variables in before reading headers.
@@ -725,6 +732,22 @@ fn to_test(
         if let Some(pair) = basic_pair(k, v) {
             basic = Some(pair);
             continue;
+        }
+        if let Some(auth) = sent_auth(k, &fill(v)) {
+            sent = Some(auth);
+            continue;
+        }
+        if let Some((prefix, id)) = auth_token(k, v) {
+            match oauth.get(&id) {
+                Some(fields) => {
+                    sent = Some(oauth_auth(&id, fields, &prefix));
+                    continue;
+                }
+                None => notes.push(format!(
+                    "{{{{$auth.token(\"{id}\")}}}}: no OAuth 2 settings called {id:?} were found \
+                     (under Security, Auth in an environment of http-client.env.json)"
+                )),
+            }
         }
         if k.eq_ignore_ascii_case("content-length") {
             continue;
@@ -763,6 +786,8 @@ fn to_test(
     case.headers = headers;
     case.body = body;
     case.basic_auth = basic;
+    case.auth = sent;
+    case.notes = notes;
     for (key, value) in &request.meta {
         match key.as_str() {
             "assert" => {
@@ -828,6 +853,173 @@ pub fn basic_pair(name: &str, value: &str) -> Option<(String, String)> {
     Some((user.to_string(), password.trim().to_string()))
 }
 
+/// `Authorization: Digest user password` (REST Client, JetBrains) or
+/// `Authorization: AWS id secret [token:..] [region:..] [service:..]`
+/// (REST Client): auth done as the request is sent. A header that is
+/// already the finished thing (`Digest username="ada", ...`) is not one.
+pub fn sent_auth(name: &str, value: &str) -> Option<crate::auth::Auth> {
+    if !name.eq_ignore_ascii_case("authorization") {
+        return None;
+    }
+    let (scheme, rest) = value.trim().split_once(char::is_whitespace)?;
+    let mut parts = rest.split_whitespace();
+    let (first, second) = (parts.next()?, parts.next()?);
+    if scheme.eq_ignore_ascii_case("digest") {
+        if first.contains('=') || parts.next().is_some() {
+            return None;
+        }
+        return Some(crate::auth::Auth::Digest {
+            username: first.to_string(),
+            password: second.to_string(),
+        });
+    }
+    if scheme.eq_ignore_ascii_case("aws") {
+        let mut aws = crate::auth::AwsV4 {
+            access_key_id: first.to_string(),
+            secret_access_key: second.to_string(),
+            ..Default::default()
+        };
+        for part in parts {
+            match part.split_once(':')? {
+                ("token", v) => aws.session_token = v.to_string(),
+                ("region", v) => aws.region = v.to_string(),
+                ("service", v) => aws.service = v.to_string(),
+                _ => return None,
+            }
+        }
+        return Some(crate::auth::Auth::AwsV4(aws));
+    }
+    None
+}
+
+/// `Authorization: Bearer {{$auth.token("id")}}` (JetBrains): the words
+/// before the token and the id of the OAuth 2 settings.
+fn auth_token(name: &str, value: &str) -> Option<(String, String)> {
+    if !name.eq_ignore_ascii_case("authorization") {
+        return None;
+    }
+    let (prefix, rest) = value.trim().split_once("{{")?;
+    let inner = rest.strip_suffix("}}")?.trim();
+    let id = inner
+        .strip_prefix("$auth.token(")?
+        .strip_suffix(')')?
+        .trim()
+        .trim_matches(['"', '\'']);
+    (!id.is_empty()).then(|| (prefix.trim().to_string(), id.to_string()))
+}
+
+/// OAuth 2 settings by id, as JetBrains keeps them in an environment:
+/// the fields any environment sets for that id.
+type OAuthConfigs = BTreeMap<String, std::collections::BTreeSet<&'static str>>;
+
+/// JetBrains' names for OAuth 2 settings, and Hermetic's (Bruno's).
+const OAUTH_KEYS: [(&str, &str); 11] = [
+    ("Grant Type", "grant_type"),
+    ("Auth URL", "authorization_url"),
+    ("Token URL", "access_token_url"),
+    ("Redirect URL", "callback_url"),
+    ("Client ID", "client_id"),
+    ("Client Secret", "client_secret"),
+    ("Scope", "scope"),
+    ("Username", "username"),
+    ("Password", "password"),
+    ("State", "state"),
+    ("PKCE", "pkce"),
+];
+
+/// The variable holding one field of the OAuth 2 settings called `id`.
+fn oauth_var(id: &str, field: &str) -> String {
+    let id: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("auth.{id}.{field}")
+}
+
+/// The auth for `{{$auth.token("id")}}`: each field is the environment's.
+fn oauth_auth(
+    id: &str,
+    fields: &std::collections::BTreeSet<&'static str>,
+    prefix: &str,
+) -> crate::auth::Auth {
+    let get = |field: &str| {
+        if fields.contains(field) {
+            format!("{{{{{}}}}}", oauth_var(id, field))
+        } else {
+            String::new()
+        }
+    };
+    crate::auth::Auth::OAuth2(Box::new(crate::auth::OAuth2 {
+        grant_type: get("grant_type"),
+        authorization_url: get("authorization_url"),
+        callback_url: get("callback_url"),
+        state: get("state"),
+        pkce: get("pkce"),
+        access_token_url: get("access_token_url"),
+        client_id: get("client_id"),
+        client_secret: get("client_secret"),
+        username: get("username"),
+        password: get("password"),
+        scope: get("scope"),
+        credentials_placement: get("credentials_placement"),
+        token_placement: String::new(),
+        token_header_prefix: prefix.to_string(),
+    }))
+}
+
+/// One environment's OAuth 2 settings (`Security` > `Auth` > id), as
+/// variables: `auth.ID.client_id` and so on. Values may use the
+/// environment's own variables.
+fn oauth_vars(
+    values: &serde_json::Map<String, Value>,
+    known: &Vars,
+    configs: &mut OAuthConfigs,
+) -> Vars {
+    let mut out = Vars::new();
+    let Some(Value::Object(all)) = values.get("Security").and_then(|s| s.get("Auth")) else {
+        return out;
+    };
+    for (id, config) in all {
+        let kind = config.get("Type").and_then(Value::as_str);
+        if !config.is_object() || kind.is_some_and(|t| !t.eq_ignore_ascii_case("oauth2")) {
+            continue;
+        }
+        let fields = configs.entry(id.clone()).or_default();
+        let text = |key: &str| -> Option<String> {
+            let text = match config.get(key)? {
+                Value::String(s) => s.clone(),
+                Value::Null => return None,
+                other => other.to_string(),
+            };
+            Some(vars::render(&text, known).unwrap_or(text))
+        };
+        let mut set = |field: &'static str, value: String| {
+            fields.insert(field);
+            out.insert(oauth_var(id, field), Value::from(value));
+        };
+        for (theirs, ours) in OAUTH_KEYS {
+            let Some(value) = text(theirs) else { continue };
+            let value = match ours {
+                "grant_type" => value.trim().to_ascii_lowercase().replace([' ', '-'], "_"),
+                // `true`, or a table of PKCE settings: on either way.
+                "pkce" => (value != "false").to_string(),
+                _ => value,
+            };
+            set(ours, value);
+        }
+        // How the client's id and secret reach the token URL: as Basic
+        // auth unless it says otherwise (or there is no secret).
+        let placement = match text("Client Credentials").as_deref() {
+            Some("in body" | "none") => "body",
+            Some(_) => "basic_auth_header",
+            None if text("Client Secret").is_some_and(|s| !s.is_empty()) => "basic_auth_header",
+            None => "body",
+        };
+        set("credentials_placement", placement.to_string());
+    }
+    out
+}
+
 /// Headers given twice are joined, with `;` for cookies and `,` otherwise.
 fn add_header(headers: &mut BTreeMap<String, String>, name: &str, value: &str) {
     if let Some((key, old)) = headers
@@ -866,26 +1058,25 @@ pub fn load_text(path: &Path, text: &str) -> Result<TestFile> {
     if file.requests.is_empty() {
         bail!("no requests found in {}", path.display());
     }
+    let mut notes = Vec::new();
+    let mut vars = match nearest(dir, ".env") {
+        Some(path) => crate::bruno::dot_env(&path)?,
+        None => Vars::new(),
+    };
+    let (shared, env, oauth) = environments(dir, &vars, &mut notes)?;
     let file_vars = resolved_file_vars(&file.vars);
     let mut tests = Vec::new();
     for request in &file.requests {
-        let case = to_test(request, dir, &file_vars)
+        let case = to_test(request, dir, &file_vars, &oauth)
             .with_context(|| format!("in the request on line {}", request.line))?;
         tests.push(case);
     }
-    let mut notes = Vec::new();
     link_references(&file, &mut tests, &mut notes);
     for case in &tests {
         for note in &case.notes {
             notes.push(format!("{}: {note}", case.name));
         }
     }
-
-    let mut vars = match nearest(dir, ".env") {
-        Some(path) => crate::bruno::dot_env(&path)?,
-        None => Vars::new(),
-    };
-    let (shared, env) = environments(dir, &vars, &mut notes)?;
     vars.extend(shared);
     let mut out = TestFile::from_parts(vars, env, tests)?;
     out.notes = notes;
@@ -1091,7 +1282,7 @@ fn environments(
     dir: &Path,
     dot_env: &Vars,
     notes: &mut Vec<String>,
-) -> Result<(Vars, BTreeMap<String, Vars>)> {
+) -> Result<(Vars, BTreeMap<String, Vars>, OAuthConfigs)> {
     let mut found: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
     let mut add = |all: &serde_json::Map<String, Value>| {
         for (env, values) in all {
@@ -1132,18 +1323,34 @@ fn environments(
         .map(|v| as_vars(&v))
         .unwrap_or_default();
     let mut envs = BTreeMap::new();
+    let mut oauth = OAuthConfigs::new();
     for (name, values) in &found {
         let mut vars = as_vars(values);
         for value in vars.values_mut() {
             *value = env_value(value, name, &shared, dot_env, notes);
         }
+        // JetBrains' OAuth 2 settings, for `{{$auth.token("id")}}`.
+        let mut known = shared.clone();
+        known.extend(dot_env.clone());
+        known.extend(vars.clone());
+        vars.extend(oauth_vars(values, &known, &mut oauth));
         envs.insert(name.clone(), vars);
+    }
+    // An environment that has the settings has every field of them.
+    for vars in envs.values_mut() {
+        for (id, fields) in &oauth {
+            if fields.iter().any(|f| vars.contains_key(&oauth_var(id, f))) {
+                for field in fields {
+                    vars.entry(oauth_var(id, field)).or_insert(Value::from(""));
+                }
+            }
+        }
     }
     let shared: Vars = shared
         .iter()
         .map(|(k, v)| (k.clone(), env_value(v, "$shared", &shared, dot_env, notes)))
         .collect();
-    Ok((shared, envs))
+    Ok((shared, envs, oauth))
 }
 
 /// An environment's value with `{{$shared name}}`, `{{$processEnv X}}` and
@@ -1346,6 +1553,52 @@ a=1
             1,
             "the handler runs after the response"
         );
+    }
+
+    #[test]
+    fn auth_headers() {
+        use crate::auth::Auth;
+        let auth = |value: &str| sent_auth("Authorization", value);
+        assert_eq!(
+            auth("Digest ada {{pw}}"),
+            Some(Auth::Digest {
+                username: "ada".into(),
+                password: "{{pw}}".into()
+            })
+        );
+        // A finished Digest header, or AWS's own, is sent as it is.
+        assert_eq!(auth("Digest username=\"ada\", realm=\"x\""), None);
+        assert_eq!(auth("AWS4-HMAC-SHA256 Credential=a/b, Signature=c"), None);
+        assert_eq!(auth("AWS AKID:signature"), None);
+        assert_eq!(auth("Bearer abc def"), None);
+        let Some(Auth::AwsV4(aws)) = auth("AWS AKID {{key}} token:tok region:eu-west-2 service:s3")
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                aws.access_key_id.as_str(),
+                aws.secret_access_key.as_str(),
+                aws.session_token.as_str(),
+                aws.region.as_str(),
+                aws.service.as_str()
+            ),
+            ("AKID", "{{key}}", "tok", "eu-west-2", "s3")
+        );
+        assert_eq!(
+            auth_token("authorization", "Bearer {{$auth.token(\"my-app\")}}"),
+            Some(("Bearer".to_string(), "my-app".to_string()))
+        );
+        assert_eq!(auth_token("Authorization", "Bearer {{token}}"), None);
+
+        // Settings nobody has: said, and the header is left.
+        let file = load_text(
+            Path::new("/nowhere/x.http"),
+            "GET http://x\nAuthorization: Bearer {{$auth.token(\"gone\")}}\n",
+        )
+        .unwrap();
+        assert!(file.notes[0].contains("no OAuth 2 settings called \"gone\""));
+        assert!(file.tests[0].auth.is_none());
     }
 
     #[test]

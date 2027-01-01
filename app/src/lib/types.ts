@@ -109,6 +109,10 @@ export interface EditTest {
   expect_json: Row[];
   /** Variable name -> JSON Pointer. */
   save: Row[];
+  /** The mode of the test's `auth` table; "" (or missing) for none. */
+  auth_mode?: string;
+  /** That mode's fields. */
+  auth?: Row[];
   /** Parts the editor leaves as they are, like "webhook". */
   other: string[];
 }

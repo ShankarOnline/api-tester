@@ -1378,11 +1378,26 @@ expect.json = { "/path" = "/users/7" }
                 (StatusCode::UNAUTHORIZED, [("www-authenticate", CHALLENGE)])
             }
         }
+        async fn aws(headers: Headers) -> StatusCode {
+            let sent = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let signed = sent.starts_with("AWS4-HMAC-SHA256 Credential=AKID/")
+                && sent.contains("/eu-west-2/execute-api/aws4_request")
+                && headers.contains_key("x-amz-date");
+            if signed {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
             .route("/token", post(token))
             .route("/me", get(me))
+            .route("/aws", get(aws))
             .route("/digest", get(digest))
             .with_state(tokens.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1418,6 +1433,97 @@ expect.json = { "/path" = "/users/7" }
         assert_eq!((tally.passed, tally.failed), (3, 0), "{out}");
         // The token was fetched once for both requests.
         assert_eq!(tokens.load(Ordering::SeqCst), 1);
+
+        // The same in a Hermetic collection: the collection's [auth] for
+        // the tests without their own.
+        let toml = std::env::temp_dir().join(format!("hermetic-auth-toml-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&toml);
+        std::fs::create_dir_all(&toml).unwrap();
+        std::fs::write(
+            toml.join("hermetic.toml"),
+            "[auth.oauth2]\naccess_token_url = \"{{host}}/token\"\nclient_id = \"app\"\nclient_secret = \"{{secret}}\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            toml.join("auth.toml"),
+            r#"
+[[test]]
+name = "Me"
+url = "{{host}}/me"
+expect.status = 200
+
+[[test]]
+name = "Digest"
+url = "{{host}}/digest?x=1"
+auth.digest = { username = "ada", password = "pw" }
+expect.status = 200
+expect.headers = { x-ok = "1" }
+
+[[test]]
+name = "AWS"
+url = "{{host}}/aws"
+expect.status = 200
+
+[test.auth.aws]
+access_key_id = "AKID"
+secret_access_key = "{{secret}}"
+service = "execute-api"
+region = "eu-west-2"
+
+[[test]]
+name = "Bearer"
+url = "{{host}}/me"
+auth.bearer = "tok123"
+expect.status = 200
+"#,
+        )
+        .unwrap();
+        let toml_file = TestFile::load_any(&toml).unwrap();
+        let mut out = Vec::new();
+        let tally = run_file(&Client::new(), &toml_file, &vars, &mut out)
+            .await
+            .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!((tally.passed, tally.failed), (4, 0), "{out}");
+
+        // And in a .http file: REST Client's Digest and AWS headers, and
+        // JetBrains' OAuth 2 settings in an environment.
+        let http = std::env::temp_dir().join(format!("hermetic-auth-http-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&http);
+        std::fs::create_dir_all(&http).unwrap();
+        std::fs::write(
+            http.join("http-client.env.json"),
+            format!(
+                r#"{{"local": {{"host": "{url}", "secret": "s3", "Security": {{"Auth": {{"my-app": {{
+                    "Type": "OAuth2", "Grant Type": "Client Credentials",
+                    "Token URL": "{{{{host}}}}/token", "Client ID": "app",
+                    "Client Secret": "{{{{secret}}}}", "Client Credentials": "in body"}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            http.join("auth.http"),
+            "# @assert res.status eq 200\nGET {{host}}/me\nAuthorization: Bearer {{$auth.token(\"my-app\")}}\n\n###\n# @assert res.status eq 200\n# @assert res.headers.x-ok eq \"1\"\nGET {{host}}/digest?x=1\nAuthorization: Digest ada pw\n\n###\n# @assert res.status eq 200\nGET {{host}}/aws\nAuthorization: AWS AKID {{secret}} region:eu-west-2 service:execute-api\n",
+        )
+        .unwrap();
+        let http_file = TestFile::load_any(&http.join("auth.http")).unwrap();
+        assert!(http_file.notes.is_empty(), "{:?}", http_file.notes);
+        // Without an environment, it says which one has the settings.
+        let err = http_file
+            .check_variables(&Vars::new())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--env local"), "{err}");
+        let overrides = http_file.overrides(Some("local"), &Vars::new()).unwrap();
+        http_file.check_variables(&overrides).unwrap();
+        let mut out = Vec::new();
+        let tally = run_file(&Client::new(), &http_file, &overrides, &mut out)
+            .await
+            .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!((tally.passed, tally.failed), (3, 0), "{out}");
+        std::fs::remove_dir_all(&toml).unwrap();
+        std::fs::remove_dir_all(&http).unwrap();
 
         // A wrong secret fails with what the token URL said.
         let vars: Vars = [

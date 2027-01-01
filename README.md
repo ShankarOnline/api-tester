@@ -160,7 +160,9 @@ a script be an external command in any language. See
 
 **Auth**: Basic, Bearer, API keys, Digest, OAuth 2 (signing in in the
 browser with PKCE, client credentials and password; the token fetched
-once) and AWS Signature v4, set on a request, folder or collection. See [docs/auth.md](docs/auth.md).
+once) and AWS Signature v4, set on a request, folder or collection, in
+every format: Bruno, OpenCollection, `.toml` and `.http` files. See
+[docs/auth.md](docs/auth.md).
 
 **Secrets stay out of git**: a `.env` file gives `{{process.env.NAME}}`
 and the system keychain gives `{{keychain.NAME}}` in every format,

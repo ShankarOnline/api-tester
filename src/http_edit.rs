@@ -92,6 +92,28 @@ pub fn read(request: &Request) -> BruRequest {
                 auth = vec![kv("username", &user, true), kv("password", &password, true)];
                 continue;
             }
+            match http_file::sent_auth(name, value) {
+                Some(crate::auth::Auth::Digest { username, password }) => {
+                    auth_mode = "digest".into();
+                    auth = vec![
+                        kv("username", &username, true),
+                        kv("password", &password, true),
+                    ];
+                    continue;
+                }
+                Some(crate::auth::Auth::AwsV4(aws)) => {
+                    auth_mode = "awsv4".into();
+                    auth = vec![
+                        kv("accessKeyId", &aws.access_key_id, true),
+                        kv("secretAccessKey", &aws.secret_access_key, true),
+                        kv("sessionToken", &aws.session_token, true),
+                        kv("service", &aws.service, true),
+                        kv("region", &aws.region, true),
+                    ];
+                    continue;
+                }
+                _ => {}
+            }
             if let Some(token) = value
                 .trim()
                 .strip_prefix("Bearer ")
@@ -214,6 +236,25 @@ fn header_lines(old: &BruRequest, new: &BruRequest, auth_at: Option<usize>) -> V
             &format!("Basic {} {}", field("username"), field("password")),
             auth_at,
         ),
+        "digest" => set_header_at(
+            &mut rows,
+            "Authorization",
+            &format!("Digest {} {}", field("username"), field("password")),
+            auth_at,
+        ),
+        "awsv4" => {
+            let mut value = format!("AWS {} {}", field("accessKeyId"), field("secretAccessKey"));
+            for (key, name) in [
+                ("token", "sessionToken"),
+                ("region", "region"),
+                ("service", "service"),
+            ] {
+                if !field(name).is_empty() {
+                    value.push_str(&format!(" {key}:{}", field(name)));
+                }
+            }
+            set_header_at(&mut rows, "Authorization", &value, auth_at);
+        }
         "apikey" if field("placement") != "queryparams" && !field("key").is_empty() => {
             set_header(&mut rows, &field("key"), &field("value"));
         }
@@ -383,6 +424,24 @@ pub fn apply(text: &str, index: usize, new: &BruRequest) -> Result<Option<String
         || old.auth != new.auth
         || old.body_mode != new.body_mode
     {
+        if new.auth_mode == "oauth2" {
+            bail!(
+                "a .http file keeps OAuth 2 settings in http-client.env.json: add them there, \
+                 and send the token as Bearer {{{{$auth.token(\"id\")}}}} (see Auth in the handbook)"
+            );
+        }
+        if matches!(new.auth_mode.as_str(), "digest" | "awsv4")
+            && new.auth.iter().any(|r| {
+                matches!(
+                    r.name.as_str(),
+                    "username" | "password" | "accessKeyId" | "secretAccessKey"
+                ) && (r.value.trim().is_empty() || r.value.contains(char::is_whitespace))
+            })
+        {
+            bail!(
+                "the user name and password (or the AWS keys) can't be empty or have spaces in them in a .http file"
+            );
+        }
         let auth_at = request
             .header_rows
             .iter()
@@ -574,6 +633,47 @@ client.global.set(\"id\", response.body.id);
             (health.method.as_str(), health.body_mode.as_str()),
             ("get", "none")
         );
+    }
+
+    #[test]
+    fn digest_and_aws_auth() {
+        let mut r = first(FILE, 0);
+        r.auth_mode = "digest".into();
+        r.auth = vec![kv("username", "ada", true), kv("password", "{{pw}}", true)];
+        let text = apply(FILE, 0, &r).unwrap().unwrap();
+        assert!(
+            text.contains(
+                "Content-Type: application/json\nAuthorization: Digest ada {{pw}}\n# X-Debug: 1"
+            ),
+            "{text}"
+        );
+        let back = first(&text, 0);
+        assert_eq!((back.auth_mode.as_str(), &back.auth), ("digest", &r.auth));
+
+        r.auth_mode = "awsv4".into();
+        r.auth = vec![
+            kv("accessKeyId", "AKID", true),
+            kv("secretAccessKey", "{{key}}", true),
+            kv("sessionToken", "", true),
+            kv("service", "s3", true),
+            kv("region", "eu-west-2", true),
+        ];
+        let text = apply(&text, 0, &r).unwrap().unwrap();
+        assert!(
+            text.contains("Authorization: AWS AKID {{key}} region:eu-west-2 service:s3\n"),
+            "{text}"
+        );
+        let back = first(&text, 0);
+        assert_eq!((back.auth_mode.as_str(), &back.auth), ("awsv4", &r.auth));
+
+        // OAuth 2 lives in the environment file; a password with a space
+        // wouldn't read back.
+        r.auth_mode = "oauth2".into();
+        let err = apply(&text, 0, &r).unwrap_err().to_string();
+        assert!(err.contains("http-client.env.json"), "{err}");
+        r.auth_mode = "digest".into();
+        r.auth = vec![kv("username", "ada", true), kv("password", "a b", true)];
+        assert!(apply(&text, 0, &r).is_err());
     }
 
     #[test]

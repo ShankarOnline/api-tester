@@ -43,6 +43,10 @@ Authorization: Bearer {{login.response.body.$.token}}
   `.http` file). Form bodies (`application/x-www-form-urlencoded`) can be
   split over lines starting `&`. GraphQL requests (`X-Request-Type:
   GraphQL`) send the query and, after a blank line, its variables.
+- **Auth**: `Authorization: Basic user password` and `Digest user
+  password`, REST Client's `AWS id secret region:.. service:..`, and
+  JetBrains' OAuth 2 settings with `{{$auth.token("name")}}`. See
+  [auth.md](auth.md#in-http-files).
 - **`curl` commands** instead of a request line.
 - **File variables**: `@name = value` lines, used as `{{name}}`, or
   `{{%name}}` for the value URL-encoded. A value may use other variables,
@@ -116,7 +120,7 @@ environments from either tool to pick from.
   | --- | --- |
   | Params | the URL's query string |
   | Headers | header lines; one switched off is commented out: `# X-Debug: 1` |
-  | Auth | an `Authorization: Bearer ...` or `Basic user password` header |
+  | Auth | an `Authorization` header: `Bearer ...`, `Basic user password`, `Digest user password` or `AWS id secret region:.. service:..` (OAuth 2 settings stay in `http-client.env.json`) |
   | Body | the body; its mode comes from `Content-Type` (and `X-Request-Type: GraphQL`), and changing the mode sets that header |
   | Assert | `# @assert` lines (`# @assert-off` for one switched off) |
   | Script | JetBrains' `< {% %}` (before) and `> {% %}` (after) scripts |
@@ -137,5 +141,6 @@ screen also adds and runs `.http` files.
 - Binary files in bodies (like images in a multipart upload).
 - Reading values from the request itself (`{{login.request.body...}}`),
   XPath, and JSONPath filters like `$..id` or `[?(@.x)]`.
-- `{{$localDatetime}}`, and the Azure AD and OIDC token variables.
+- `{{$localDatetime}}`, the Azure AD and OIDC token variables, and
+  `{{$auth.idToken(...)}}`.
 - REST Client's `rest-client.defaultHeaders` setting.

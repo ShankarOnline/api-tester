@@ -69,6 +69,13 @@ pub struct EditTest {
     pub script_pre: String,
     #[serde(default)]
     pub script_post: String,
+    /// The mode of the test's `auth` table (bearer, basic, digest, oauth2
+    /// or aws); empty for none.
+    #[serde(default)]
+    pub auth_mode: String,
+    /// That mode's fields; a Bearer token is the row `token`.
+    #[serde(default)]
+    pub auth: Vec<Row>,
     /// Parts of this test the editor shows but doesn't change, like
     /// "webhook" or "sign".
     #[serde(default)]
@@ -173,8 +180,11 @@ fn read_test(index: usize, t: &Table) -> EditTest {
         .get("expect")
         .and_then(Item::as_table_like)
         .unwrap_or(&empty);
+    let (auth_mode, auth) = read_auth(t.get("auth"));
     EditTest {
         orig: Some(index),
+        auth_mode,
+        auth,
         name: text(t, "name"),
         method: text(t, "method").to_uppercase(),
         url: text(t, "url"),
@@ -205,6 +215,86 @@ fn read_test(index: usize, t: &Table) -> EditTest {
             .map(str::to_string)
             .collect(),
     }
+}
+
+/// An `auth` table as the editor shows it: its mode (empty for none) and
+/// the mode's fields. A Bearer token is the row `token`.
+pub(crate) fn read_auth(item: Option<&Item>) -> (String, Vec<Row>) {
+    let Some(auth) = item.and_then(Item::as_table_like) else {
+        return (String::new(), Vec::new());
+    };
+    for (mode, _) in crate::toml_collection::AUTH_MODES {
+        match auth.get(mode) {
+            Some(item) if mode == "bearer" => {
+                let token = item.as_str().unwrap_or_default().to_string();
+                return (
+                    mode.to_string(),
+                    vec![Row {
+                        name: "token".into(),
+                        value: token,
+                        json: false,
+                    }],
+                );
+            }
+            Some(item) => {
+                return (
+                    mode.to_string(),
+                    item.as_table_like().map(rows).unwrap_or_default(),
+                );
+            }
+            None => {}
+        }
+    }
+    (String::new(), Vec::new())
+}
+
+/// Makes `parent.auth` hold this mode and its fields: removed for no
+/// mode, its values updated in place when the mode is the same, and a
+/// new `[auth]` (or `[auth.MODE]`) table otherwise.
+pub(crate) fn write_auth(parent: &mut dyn TableLike, mode: &str, fields: &[Row]) -> Result<()> {
+    let (old_mode, old_fields) = read_auth(parent.get("auth"));
+    if old_mode == mode && old_fields == fields {
+        return Ok(());
+    }
+    if mode.is_empty() {
+        parent.remove("auth");
+        return Ok(());
+    }
+    if !crate::toml_collection::AUTH_MODES
+        .iter()
+        .any(|(m, _)| *m == mode)
+    {
+        bail!("a .toml file has Bearer, Basic, Digest, OAuth 2 and AWS auth, not {mode}");
+    }
+    if old_mode != mode {
+        parent.remove("auth");
+    }
+    if parent.get("auth").is_none() {
+        let mut table = Table::new();
+        // `[auth.digest]` needs no `[auth]` line above it.
+        table.set_implicit(mode != "bearer");
+        parent.insert("auth", Item::Table(table));
+    }
+    let auth = parent
+        .get_mut("auth")
+        .and_then(Item::as_table_like_mut)
+        .context("auth must be a table")?;
+    if mode == "bearer" {
+        let token = fields
+            .iter()
+            .find(|r| r.name == "token")
+            .map(|r| r.value.clone())
+            .unwrap_or_default();
+        return set_value_like(auth, "bearer", &Value::from(token));
+    }
+    if auth.get(mode).is_none() {
+        auth.insert(mode, Item::Table(Table::new()));
+    }
+    let table = auth
+        .get_mut(mode)
+        .and_then(Item::as_table_like_mut)
+        .with_context(|| format!("auth.{mode} must be a table"))?;
+    set_rows(table, fields, Kind::Typed).with_context(|| format!("in auth.{mode}"))
 }
 
 /// The lines of a table: text values as they are, others as JSON.
@@ -365,6 +455,7 @@ fn write_test(t: &mut Table, test: &EditTest) -> Result<()> {
     set_text(t, "url", test.url.trim());
     set_map(t, "query", &test.query, Kind::Text, true).context("in query")?;
     set_map(t, "headers", &test.headers, Kind::Text, true).context("in headers")?;
+    write_auth(t, &test.auth_mode, &test.auth)?;
     match test.body_kind {
         BodyKind::None => {
             t.remove("body");

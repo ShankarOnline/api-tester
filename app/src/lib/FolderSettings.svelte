@@ -104,7 +104,8 @@
   const authModes = $derived<[string, string][]>([
     ...(opened?.top ? [] : ([["inherit", "Inherit from the folder above"]] as [string, string][])),
     ["none", "No auth"], ["basic", "Basic"], ["bearer", "Bearer token"],
-    ...(toml ? [] : ([["apikey", "API key"], ["digest", "Digest"], ["oauth2", "OAuth 2"], ["awsv4", "AWS Signature v4"]] as [string, string][])),
+    ...(toml ? [] : ([["apikey", "API key"]] as [string, string][])),
+    ["digest", "Digest"], ["oauth2", "OAuth 2"], ["awsv4", "AWS Signature v4"],
   ]);
   const tabs = $derived<[typeof tab, string, number][]>(
     settings

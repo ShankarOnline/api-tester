@@ -1,7 +1,8 @@
 <script lang="ts">
   // The fields of the auth modes that take more than a header: Digest,
   // OAuth 2 and AWS Signature. Used by the request editor and the folder
-  // settings. Names are Bruno's, so the files stay Bruno's.
+  // settings. Names are Bruno's; .toml and .http files get their own
+  // names for them when they are saved.
   import type { Kv } from "./types";
 
   let { mode, rows = $bindable() }: { mode: string; rows: Kv[] } = $props();

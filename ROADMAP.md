@@ -195,6 +195,15 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       against frozen copies of each format; `hermetic = "1.2"` in a file
       says which version it needs
 
+## v1.1, every format equal (not released yet)
+
+- [x] **Digest, OAuth 2 and AWS Signature in every format**: an `auth`
+      table in `.toml` tests, `hermetic.toml` and `folder.toml`; in
+      `.http` files, `Authorization: Digest user password`, REST Client's
+      `AWS` header and JetBrains' OAuth 2 settings with
+      `{{$auth.token("name")}}`; all edited on the app's Auth tab. See
+      [docs/auth.md](docs/auth.md).
+
 ## Next
 
 - [ ] Signed Windows builds: free signing for open source projects from

@@ -10,7 +10,8 @@
 //!   `res.headers.name eq value`, `res.body contains text` and
 //!   `res.body.path eq value` (a JSON check).
 //! - **Vars** after the response: `save`, as `name: res.body.path`.
-//! - **Auth**: a Bearer or Basic `Authorization` header.
+//! - **Auth**: the test's `auth` table (Bearer, Basic, Digest, OAuth 2,
+//!   AWS Signature), or a Bearer or Basic `Authorization` header.
 
 use anyhow::{Result, bail};
 use serde_json::Value;
@@ -26,6 +27,80 @@ fn kv(name: &str, value: &str) -> Kv {
         enabled: true,
         description: String::new(),
     }
+}
+
+/// The fields of an `auth` table as the Auth tab's rows, which have
+/// Bruno's names. Gives Bruno's name for the mode too.
+pub(crate) fn auth_kvs(mode: &str, rows: &[Row]) -> (String, Vec<Kv>) {
+    use crate::toml_collection::{AUTH_MODES, AWS_FIELDS};
+    let theirs = AUTH_MODES
+        .iter()
+        .find(|(ours, _)| *ours == mode)
+        .map_or(mode, |(_, theirs)| theirs);
+    let rows = rows
+        .iter()
+        .map(|row| {
+            let name = AWS_FIELDS
+                .iter()
+                .find(|(ours, _)| mode == "aws" && *ours == row.name)
+                .map_or(row.name.as_str(), |(_, theirs)| theirs);
+            kv(name, &row.value)
+        })
+        .collect();
+    (theirs.to_string(), rows)
+}
+
+/// The Auth tab's rows as the fields of an `auth` table, and the table's
+/// name for the mode. Fields left empty are left out, and so are the ones
+/// the tab fills in that say nothing new (a grant's unused fields, and
+/// values that are the default), unless the file (`old`) already has them.
+pub(crate) fn auth_rows(mode: &str, kvs: &[Kv], old: &[Row]) -> Result<(String, Vec<Row>)> {
+    use crate::toml_collection::{AUTH_MODES, AWS_FIELDS};
+    let Some((ours, _)) = AUTH_MODES.iter().find(|(_, theirs)| *theirs == mode) else {
+        bail!("a .toml file has Bearer, Basic, Digest, OAuth 2 and AWS Signature auth, not {mode}");
+    };
+    let grant = kvs
+        .iter()
+        .find(|r| r.name == "grant_type")
+        .map_or("", |r| r.value.as_str());
+    let mut rows = Vec::new();
+    for field in kvs {
+        let name = AWS_FIELDS
+            .iter()
+            .find(|(_, theirs)| mode == "awsv4" && *theirs == field.name)
+            .map_or(field.name.as_str(), |(ours, _)| ours);
+        let value = field.value.trim();
+        let was_there = old.iter().any(|r| r.name == name);
+        let unused = mode == "oauth2"
+            && match name {
+                "authorization_url" | "callback_url" | "state" | "pkce" => {
+                    grant != "authorization_code"
+                }
+                "username" | "password" => grant != "password",
+                _ => false,
+            };
+        let default = mode == "oauth2"
+            && matches!(
+                (name, value),
+                ("credentials_placement", "body")
+                    | ("token_placement", "header")
+                    | ("token_header_prefix", "Bearer")
+                    | ("pkce", "false")
+            );
+        if value.is_empty() || ((unused || default) && !was_there) {
+            continue;
+        }
+        let json = mode == "oauth2" && name == "pkce";
+        if json && !matches!(value, "true" | "false") {
+            bail!("pkce is true or false, not {value}");
+        }
+        rows.push(Row {
+            name: name.to_string(),
+            value: value.to_string(),
+            json,
+        });
+    }
+    Ok((ours.to_string(), rows))
 }
 
 /// `/items/0/id` as `res.body.items[0].id`.
@@ -135,7 +210,11 @@ fn query_rows(url: &str) -> Vec<Kv> {
 pub fn read(test: &EditTest) -> BruRequest {
     let url = with_query(&test.url, &test.query);
     let mut headers = Vec::new();
-    let (mut auth_mode, mut auth) = ("none".to_string(), Vec::new());
+    let (mut auth_mode, mut auth) = if test.auth_mode.is_empty() {
+        ("none".to_string(), Vec::new())
+    } else {
+        auth_kvs(&test.auth_mode, &test.auth)
+    };
     for row in &test.headers {
         if auth_mode == "none" && row.name.eq_ignore_ascii_case("authorization") {
             if let Some((user, password)) = crate::http_file::basic_pair(&row.name, &row.value) {
@@ -288,11 +367,29 @@ pub fn write(old: &EditTest, new: &BruRequest) -> Result<EditTest> {
             .map(|r| r.value.clone())
             .unwrap_or_default()
     };
+    // Bearer and Basic are an Authorization header, unless the test
+    // already has an `auth` table; the other modes are always the table.
+    let in_table =
+        !old.auth_mode.is_empty() || !matches!(new.auth_mode.as_str(), "bearer" | "basic");
     let auth = match new.auth_mode.as_str() {
-        "none" | "inherit" => None,
+        "none" | "inherit" => {
+            test.auth_mode.clear();
+            test.auth.clear();
+            None
+        }
+        mode if in_table => {
+            if new.auth_mode != was.auth_mode || new.auth != was.auth {
+                let kept = if was.auth_mode == new.auth_mode {
+                    old.auth.as_slice()
+                } else {
+                    &[]
+                };
+                (test.auth_mode, test.auth) = auth_rows(mode, &new.auth, kept)?;
+            }
+            None
+        }
         "bearer" => Some(format!("Bearer {}", field("token"))),
-        "basic" => Some(format!("Basic {} {}", field("username"), field("password"))),
-        other => bail!("a .toml test sends Bearer or Basic auth, not {other}"),
+        _ => Some(format!("Basic {} {}", field("username"), field("password"))),
     };
     if let Some(value) = auth {
         let at = old
@@ -406,6 +503,83 @@ expect.body_contains = "ada"
 
     fn test(i: usize) -> EditTest {
         edit::read(FILE).unwrap().tests[i].clone()
+    }
+
+    #[test]
+    fn auth_tables() {
+        // Digest from the Auth tab: an `auth` table, and the Bearer
+        // header it replaces goes.
+        let mut r = read(&test(0));
+        r.auth_mode = "digest".into();
+        r.auth = vec![kv("username", "ada"), kv("password", "{{pw}}")];
+        let mut doc = edit::read(FILE).unwrap();
+        doc.tests[0] = write(&doc.tests[0], &r).unwrap();
+        let text = edit::apply(FILE, &doc).unwrap();
+        assert!(
+            text.contains("headers = { X-App = \"hermetic\" }\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[test.auth.digest]\nusername = \"ada\"\npassword = \"{{pw}}\"\n"),
+            "{text}"
+        );
+        let file = crate::testfile::TestFile::parse_in(&text, std::path::Path::new("")).unwrap();
+        assert!(matches!(
+            file.tests[0].auth,
+            Some(crate::auth::Auth::Digest { .. })
+        ));
+        let doc = edit::read(&text).unwrap();
+        let back = read(&doc.tests[0]);
+        assert_eq!((back.auth_mode.as_str(), &back.auth), ("digest", &r.auth));
+        // Saved again unchanged: the same text.
+        assert_eq!(edit::apply(&text, &doc).unwrap(), text);
+
+        // OAuth 2 signing in in the browser: pkce is a TOML true.
+        let mut r = back.clone();
+        r.auth_mode = "oauth2".into();
+        r.auth = [
+            ("grant_type", "authorization_code"),
+            ("access_token_url", "http://a/token"),
+            ("client_id", "app"),
+            ("client_secret", ""),
+            ("authorization_url", "http://a/authorize"),
+            ("callback_url", "http://127.0.0.1:7777/callback"),
+            ("pkce", "true"),
+        ]
+        .iter()
+        .map(|(k, v)| kv(k, v))
+        .collect();
+        let mut doc = edit::read(&text).unwrap();
+        doc.tests[0] = write(&doc.tests[0], &r).unwrap();
+        let text = edit::apply(&text, &doc).unwrap();
+        assert!(text.contains("[test.auth.oauth2]\n"), "{text}");
+        assert!(text.contains("\npkce = true\n"), "{text}");
+        assert!(
+            !text.contains("digest") && !text.contains("client_secret"),
+            "{text}"
+        );
+        crate::testfile::TestFile::parse_in(&text, std::path::Path::new("")).unwrap();
+
+        // An inline table someone wrote by hand is read, and a changed
+        // field is changed in place.
+        let by_hand = "[[test]]\nname = \"a\"\nurl = \"http://x\"\nauth = { basic = { username = \"ada\", password = \"pw\" } } # ours\n";
+        let mut doc = edit::read(by_hand).unwrap();
+        let mut r = read(&doc.tests[0]);
+        assert_eq!(r.auth_mode, "basic");
+        r.auth[1].value = "{{pw}}".into();
+        doc.tests[0] = write(&doc.tests[0], &r).unwrap();
+        let text = edit::apply(by_hand, &doc).unwrap();
+        assert!(
+            text.contains(
+                "auth = { basic = { username = \"ada\", password = \"{{pw}}\" } } # ours"
+            ),
+            "{text}"
+        );
+        // No auth: the table goes.
+        r.auth_mode = "none".into();
+        r.auth.clear();
+        doc.tests[0] = write(&doc.tests[0], &r).unwrap();
+        assert!(!edit::apply(&text, &doc).unwrap().contains("auth"));
     }
 
     #[test]

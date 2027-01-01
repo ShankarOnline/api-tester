@@ -12,7 +12,10 @@
 //! base_url = "https://staging.example.com"
 //!
 //! [headers]                    # sent with every test below (a test's own wins)
-//! Authorization = "Bearer {{token}}"
+//! X-App = "hermetic"
+//!
+//! [auth]                       # for every test below without its own
+//! bearer = "{{token}}"
 //! ```
 //!
 //! A test file's own `[vars]` and `[env.NAME]` win over its folder's, and a
@@ -44,16 +47,26 @@ pub struct Settings {
     pub env: BTreeMap<String, Vars>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    /// `bearer = "..."` or `basic = { username, password }`: sent by every
-    /// test below that doesn't send its own Authorization.
+    /// Sent by every test below that has no `auth` and no Authorization
+    /// header of its own.
     pub auth: Option<Auth>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// An `auth` table, in a collection's or folder's settings or on a test:
+/// one of `bearer = "..."`, `basic = { username, password }`,
+/// `digest = { username, password }`, `oauth2 = { ... }` and
+/// `aws = { ... }`.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Auth {
     pub bearer: Option<String>,
     pub basic: Option<Basic>,
+    /// Answers the server's 401 challenge.
+    pub digest: Option<Basic>,
+    /// Fetches a token first.
+    pub oauth2: Option<OAuth2>,
+    /// AWS Signature Version 4.
+    pub aws: Option<Aws>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -64,11 +77,164 @@ pub struct Basic {
     pub password: String,
 }
 
+/// OAuth 2, with the names Bruno's `auth:oauth2` uses.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct OAuth2 {
+    pub grant_type: String,
+    pub authorization_url: String,
+    pub callback_url: String,
+    pub state: String,
+    pub pkce: bool,
+    pub access_token_url: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub username: String,
+    pub password: String,
+    pub scope: String,
+    pub credentials_placement: String,
+    pub token_placement: String,
+    pub token_header_prefix: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Aws {
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: String,
+    pub service: String,
+    pub region: String,
+}
+
+/// The modes of an `auth` table, and the name the app's Auth tab (which
+/// uses Bruno's names) has for each.
+pub const AUTH_MODES: [(&str, &str); 5] = [
+    ("bearer", "bearer"),
+    ("basic", "basic"),
+    ("digest", "digest"),
+    ("oauth2", "oauth2"),
+    ("aws", "awsv4"),
+];
+
+/// The fields of `aws` that Bruno's `auth:awsv4` names differently.
+pub const AWS_FIELDS: [(&str, &str); 3] = [
+    ("access_key_id", "accessKeyId"),
+    ("secret_access_key", "secretAccessKey"),
+    ("session_token", "sessionToken"),
+];
+
+impl Auth {
+    /// Catches mistakes when the file is loaded.
+    pub fn validate(&self) -> Result<()> {
+        // `bearer` with `basic` was read (as Bearer) before there were
+        // other modes, so that pair still is.
+        let set = usize::from(self.bearer.is_some() || self.basic.is_some())
+            + usize::from(self.digest.is_some())
+            + usize::from(self.oauth2.is_some())
+            + usize::from(self.aws.is_some());
+        if set == 0 {
+            bail!("`auth` needs one of bearer, basic, digest, oauth2 and aws");
+        }
+        if set > 1 {
+            bail!("`auth` takes one of bearer, basic, digest, oauth2 and aws, not several");
+        }
+        let fixed = |text: &str| !text.contains("{{");
+        if let Some(o) = &self.oauth2 {
+            let one_of = |name: &str, value: &str, allowed: &[&str]| -> Result<()> {
+                if !value.is_empty() && fixed(value) && !allowed.contains(&value) {
+                    bail!("oauth2: {name} is {}, not {value:?}", allowed.join(" or "));
+                }
+                Ok(())
+            };
+            one_of(
+                "grant_type",
+                &o.grant_type,
+                &["client_credentials", "password", "authorization_code"],
+            )?;
+            one_of(
+                "credentials_placement",
+                &o.credentials_placement,
+                &["body", "basic_auth_header"],
+            )?;
+            one_of("token_placement", &o.token_placement, &["header", "url"])?;
+            if o.access_token_url.is_empty() {
+                bail!("oauth2: access_token_url is needed: where the token is fetched");
+            }
+            if o.grant_type == "authorization_code" && o.authorization_url.is_empty() {
+                bail!("oauth2: authorization_url is needed: where the browser signs in");
+            }
+        }
+        if let Some(a) = &self.aws {
+            for (name, value) in [
+                ("access_key_id", &a.access_key_id),
+                ("secret_access_key", &a.secret_access_key),
+                ("service", &a.service),
+                ("region", &a.region),
+            ] {
+                if value.is_empty() {
+                    bail!("aws: {name} is needed");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets this auth on a test.
+    pub fn apply(&self, test: &mut crate::testfile::TestCase) {
+        use crate::auth::Auth as Sent;
+        if let Some(token) = &self.bearer {
+            test.headers
+                .insert("Authorization".into(), format!("Bearer {token}"));
+        } else if let Some(b) = &self.basic {
+            test.basic_auth = Some((b.username.clone(), b.password.clone()));
+        } else if let Some(d) = &self.digest {
+            test.auth = Some(Sent::Digest {
+                username: d.username.clone(),
+                password: d.password.clone(),
+            });
+        } else if let Some(o) = &self.oauth2 {
+            let o = o.clone();
+            test.auth = Some(Sent::OAuth2(Box::new(crate::auth::OAuth2 {
+                grant_type: o.grant_type,
+                authorization_url: o.authorization_url,
+                callback_url: o.callback_url,
+                state: o.state,
+                pkce: o.pkce.to_string(),
+                access_token_url: o.access_token_url,
+                client_id: o.client_id,
+                client_secret: o.client_secret,
+                username: o.username,
+                password: o.password,
+                scope: o.scope,
+                credentials_placement: o.credentials_placement,
+                token_placement: o.token_placement,
+                token_header_prefix: o.token_header_prefix,
+            })));
+        } else if let Some(a) = &self.aws {
+            let a = a.clone();
+            test.auth = Some(Sent::AwsV4(crate::auth::AwsV4 {
+                access_key_id: a.access_key_id,
+                secret_access_key: a.secret_access_key,
+                session_token: a.session_token,
+                service: a.service,
+                region: a.region,
+            }));
+        }
+    }
+}
+
 impl Settings {
     pub fn read(path: &Path) -> Result<Settings> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("could not read {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("invalid settings in {}", path.display()))
+        let settings: Settings = toml::from_str(&text)
+            .with_context(|| format!("invalid settings in {}", path.display()))?;
+        if let Some(auth) = &settings.auth {
+            auth.validate()
+                .with_context(|| format!("in [auth] in {}", path.display()))?;
+        }
+        Ok(settings)
     }
 
     /// These settings with `inner`'s over them.
@@ -146,23 +312,15 @@ pub fn inherit(file: &mut TestFile, path: &Path) -> Result<()> {
     }
     file.env = env;
     for test in &mut file.tests {
+        // A test with its own auth (or Authorization header) keeps it.
         let has_auth = test.basic_auth.is_some()
+            || test.auth.is_some()
             || test
                 .headers
                 .keys()
                 .any(|h| h.eq_ignore_ascii_case("authorization"));
-        match &settings.auth {
-            Some(Auth {
-                bearer: Some(token),
-                ..
-            }) if !has_auth => {
-                test.headers
-                    .insert("Authorization".into(), format!("Bearer {token}"));
-            }
-            Some(Auth { basic: Some(b), .. }) if !has_auth => {
-                test.basic_auth = Some((b.username.clone(), b.password.clone()));
-            }
-            _ => {}
+        if let Some(auth) = settings.auth.as_ref().filter(|_| !has_auth) {
+            auth.apply(test);
         }
         for (k, v) in &settings.headers {
             if !test.headers.keys().any(|h| h.eq_ignore_ascii_case(k)) {

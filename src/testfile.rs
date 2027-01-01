@@ -217,6 +217,11 @@ pub struct TestCase {
     pub webhook: Option<Webhook>,
     /// Sign the request's body (sets the scheme's signature header).
     pub sign: Option<Signature>,
+    /// How the request signs in: `auth.bearer`, `auth.basic`,
+    /// `auth.digest`, `auth.oauth2` or `auth.aws`. Without it, the
+    /// collection's or folder's `[auth]` is used.
+    #[serde(rename = "auth")]
+    auth_toml: Option<crate::toml_collection::Auth>,
     /// `script.pre` and `script.post`: JavaScript (or a `#!` command) run
     /// before the request and after the response.
     #[serde(default)]
@@ -371,6 +376,7 @@ impl TestFile {
                 case.scripts.post.push(Script::new(post, ""));
             }
             case.load_replay(dir)
+                .and_then(|()| case.read_auth())
                 .and_then(|()| case.validate())
                 .with_context(|| format!("in test {:?}", case.name))?;
         }
@@ -554,6 +560,7 @@ impl TestCase {
             basic_auth: None,
             auth: None,
             notes: Vec::new(),
+            auth_toml: None,
             script: ScriptToml::default(),
             scripts: Scripts::default(),
             developer: false,
@@ -582,6 +589,23 @@ impl TestCase {
         };
         Method::from_bytes(name.to_uppercase().as_bytes())
             .with_context(|| format!("bad method {name:?}"))
+    }
+
+    /// Sets what the test's `auth` table asks for.
+    fn read_auth(&mut self) -> Result<()> {
+        let Some(auth) = self.auth_toml.take() else {
+            return Ok(());
+        };
+        auth.validate().context("in auth")?;
+        if self
+            .headers
+            .keys()
+            .any(|h| h.eq_ignore_ascii_case("authorization"))
+        {
+            bail!("set `auth` or an Authorization header, not both");
+        }
+        auth.apply(self);
+        Ok(())
     }
 
     fn load_replay(&mut self, dir: &Path) -> Result<()> {
@@ -1033,6 +1057,74 @@ mod tests {
             let text = format!("[[test]]\nname = \"a\"\nurl = \"http://x\"\n{bad}");
             let err = format!("{:#}", TestFile::parse(&text).unwrap_err());
             assert!(err.contains(why), "{err}");
+        }
+    }
+
+    #[test]
+    fn auth_tables() {
+        let parse = |auth: &str| {
+            TestFile::parse(&format!(
+                "[[test]]\nname = \"a\"\nurl = \"http://x\"\n{auth}\n"
+            ))
+        };
+        use crate::auth::Auth;
+        let file = parse("auth.digest = { username = \"ada\", password = \"{{pw}}\" }").unwrap();
+        assert_eq!(
+            file.tests[0].auth,
+            Some(Auth::Digest {
+                username: "ada".into(),
+                password: "{{pw}}".into()
+            })
+        );
+        // Its variables are checked like any others.
+        assert!(file.tests[0].variables_used().contains("pw"));
+
+        let file = parse(
+            "[test.auth.oauth2]\ngrant_type = \"authorization_code\"\nauthorization_url = \"http://a/authorize\"\naccess_token_url = \"http://a/token\"\nclient_id = \"app\"\npkce = true",
+        )
+        .unwrap();
+        let Some(Auth::OAuth2(o)) = &file.tests[0].auth else {
+            panic!("{:?}", file.tests[0].auth)
+        };
+        assert_eq!((o.pkce.as_str(), o.client_id.as_str()), ("true", "app"));
+
+        let file = parse("auth.basic = { username = \"ada\", password = \"pw\" }").unwrap();
+        assert_eq!(
+            file.tests[0].basic_auth,
+            Some(("ada".to_string(), "pw".to_string()))
+        );
+        let file = parse("auth.bearer = \"{{token}}\"").unwrap();
+        assert_eq!(file.tests[0].headers["Authorization"], "Bearer {{token}}");
+
+        for (bad, why) in [
+            ("auth = {}", "needs one of"),
+            (
+                "auth = { bearer = \"t\", digest = { username = \"a\" } }",
+                "not several",
+            ),
+            (
+                "auth.oauth2 = { client_id = \"app\" }",
+                "access_token_url is needed",
+            ),
+            (
+                "auth.oauth2 = { access_token_url = \"http://a\", grant_type = \"implicit\" }",
+                "grant_type is",
+            ),
+            (
+                "auth.aws = { access_key_id = \"a\" }",
+                "secret_access_key is needed",
+            ),
+            (
+                "auth.digest = { username = \"a\", pasword = \"b\" }",
+                "pasword",
+            ),
+            (
+                "auth.bearer = \"t\"\nheaders = { authorization = \"x\" }",
+                "not both",
+            ),
+        ] {
+            let err = format!("{:#}", parse(bad).unwrap_err());
+            assert!(err.contains(why), "{bad}: {err}");
         }
     }
 

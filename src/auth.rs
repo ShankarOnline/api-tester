@@ -111,6 +111,9 @@ impl Auth {
                 &mut o.authorization_url,
                 &mut o.callback_url,
                 &mut o.state,
+                &mut o.pkce,
+                &mut o.credentials_placement,
+                &mut o.token_placement,
                 &mut o.access_token_url,
                 &mut o.client_id,
                 &mut o.client_secret,
@@ -245,6 +248,25 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// The service and region in an AWS host name, like
+/// `abc.execute-api.eu-west-2.amazonaws.com` or `s3.amazonaws.com` (whose
+/// region is us-east-1).
+fn aws_host(host: &str) -> Option<(String, String)> {
+    let host = host.to_ascii_lowercase();
+    let labels: Vec<&str> = host.strip_suffix(".amazonaws.com")?.split('.').collect();
+    let last = *labels.last()?;
+    // A region looks like eu-west-2 or us-gov-east-1.
+    let is_region = last.ends_with(|c: char| c.is_ascii_digit())
+        && last.matches('-').count() >= 2
+        && last.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if is_region {
+        let service = labels.len().checked_sub(2).map(|i| labels[i])?;
+        Some((service.to_string(), last.to_string()))
+    } else {
+        Some((last.to_string(), "us-east-1".to_string()))
+    }
 }
 
 /// Forgets the tokens fetched in this process (saved ones stay).
@@ -703,9 +725,25 @@ fn sign_aws(aws: &AwsV4, prepared: &mut Prepared, amz_date: &str) -> Result<()> 
     if aws.access_key_id.is_empty() || aws.secret_access_key.is_empty() {
         anyhow::bail!("awsv4: accessKeyId and secretAccessKey are needed");
     }
-    if aws.region.is_empty() || aws.service.is_empty() {
-        anyhow::bail!("awsv4: region and service are needed");
-    }
+    // Left out, the service and region are the host's, when it is AWS's.
+    let from_host = aws_host(prepared.url.host_str().unwrap_or_default());
+    let pick = |given: &str, found: Option<&String>| match (given.is_empty(), found) {
+        (false, _) => Some(given.to_string()),
+        (true, found) => found.cloned(),
+    };
+    let (Some(service), Some(region)) = (
+        pick(&aws.service, from_host.as_ref().map(|(s, _)| s)),
+        pick(&aws.region, from_host.as_ref().map(|(_, r)| r)),
+    ) else {
+        anyhow::bail!(
+            "awsv4: region and service are needed (they can only be left out for an amazonaws.com host)"
+        );
+    };
+    let aws = &AwsV4 {
+        service,
+        region,
+        ..aws.clone()
+    };
     let date = &amz_date[..8];
     let body = prepared.body.as_deref().unwrap_or_default();
     let payload = hex::encode(Sha256::digest(body));
@@ -800,6 +838,22 @@ mod tests {
             body: None,
             websocket: None,
         }
+    }
+
+    #[test]
+    fn aws_service_and_region_from_the_host() {
+        let of = |host: &str| aws_host(host).map(|(s, r)| format!("{s} {r}"));
+        assert_eq!(
+            of("abc123.execute-api.eu-west-2.amazonaws.com").as_deref(),
+            Some("execute-api eu-west-2")
+        );
+        assert_eq!(
+            of("lambda.us-gov-east-1.amazonaws.com").as_deref(),
+            Some("lambda us-gov-east-1")
+        );
+        assert_eq!(of("s3.amazonaws.com").as_deref(), Some("s3 us-east-1"));
+        assert_eq!(of("api.example.com"), None);
+        assert_eq!(of("eu-west-2.amazonaws.com"), None);
     }
 
     #[test]

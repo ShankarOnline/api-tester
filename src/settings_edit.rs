@@ -191,10 +191,13 @@ fn read_toml(text: &str, top: bool) -> Result<FolderSettings> {
                 vec![field("username"), field("password")],
             )
         }
-        _ => (
-            (if top { "none" } else { "inherit" }).to_string(),
-            Vec::new(),
-        ),
+        _ => match crate::edit::read_auth(doc.get("auth")) {
+            (mode, _) if mode.is_empty() => (
+                (if top { "none" } else { "inherit" }).to_string(),
+                Vec::new(),
+            ),
+            (mode, rows) => crate::toml_bru::auth_kvs(&mode, &rows),
+        },
     };
     let envs = doc
         .get("env")
@@ -305,7 +308,13 @@ fn apply_toml(text: &str, top: bool, new: &FolderSettings) -> Result<Option<Stri
                 t.insert("basic", value(basic));
                 doc.insert("auth", Item::Table(t));
             }
-            other => bail!("a .toml collection sends Bearer or Basic auth, not {other}"),
+            other => {
+                let (was, kept) = crate::edit::read_auth(doc.get("auth"));
+                let same = crate::toml_bru::auth_kvs(&was, &[]).0 == other;
+                let kept = if same { kept } else { Vec::new() };
+                let (mode, rows) = crate::toml_bru::auth_rows(other, &new.auth, &kept)?;
+                crate::edit::write_auth(doc.as_table_mut(), &mode, &rows)?;
+            }
         }
     }
     if old.envs != new.envs {
@@ -488,6 +497,72 @@ mod tests {
         let mut off = s2.clone();
         off.headers[0].enabled = false;
         assert!(apply(&place, &out, &off).is_err());
+
+        // OAuth 2 as the Auth tab gives it: every field, many of them
+        // empty or the default. Only what says something is written.
+        let mut s3 = s2.clone();
+        s3.auth_mode = "oauth2".into();
+        s3.auth = [
+            ("grant_type", "client_credentials"),
+            ("access_token_url", "{{base_url}}/token"),
+            ("client_id", "app"),
+            ("client_secret", "{{process.env.SECRET}}"),
+            ("scope", ""),
+            ("credentials_placement", "body"),
+            ("token_placement", "header"),
+            ("token_header_prefix", "Bearer"),
+            ("authorization_url", ""),
+            ("callback_url", "http://127.0.0.1:7777/callback"),
+            ("state", ""),
+            ("pkce", "true"),
+        ]
+        .iter()
+        .map(|(k, v)| kv(k, v))
+        .collect();
+        let out = apply(&place, &out, &s3).unwrap().unwrap();
+        assert!(
+            out.ends_with("[auth.oauth2]\ngrant_type = \"client_credentials\"\naccess_token_url = \"{{base_url}}/token\"\nclient_id = \"app\"\nclient_secret = \"{{process.env.SECRET}}\"\n"),
+            "{out}"
+        );
+        assert!(!out.contains("bearer"), "{out}");
+        toml::from_str::<toml_collection::Settings>(&out).unwrap();
+        let back = read_toml(&out, true).unwrap();
+        assert_eq!(back.auth_mode, "oauth2");
+        assert_eq!(apply(&place, &out, &back).unwrap(), None);
+        // One field changed: the others stay as written.
+        let mut s4 = back.clone();
+        s4.auth[2].value = "other".into();
+        let out = apply(&place, &out, &s4).unwrap().unwrap();
+        assert!(
+            out.contains("client_id = \"other\"\nclient_secret"),
+            "{out}"
+        );
+
+        // AWS: Bruno's names in the tab, Hermetic's in the file.
+        let mut s5 = s4.clone();
+        s5.auth_mode = "awsv4".into();
+        s5.auth = vec![
+            kv("accessKeyId", "AKID"),
+            kv("secretAccessKey", "{{key}}"),
+            kv("sessionToken", ""),
+            kv("service", "s3"),
+            kv("region", "eu-west-2"),
+        ];
+        let out = apply(&place, &out, &s5).unwrap().unwrap();
+        assert!(
+            out.ends_with("[auth.aws]\naccess_key_id = \"AKID\"\nsecret_access_key = \"{{key}}\"\nservice = \"s3\"\nregion = \"eu-west-2\"\n"),
+            "{out}"
+        );
+        let back = read_toml(&out, true).unwrap();
+        assert_eq!(
+            (back.auth_mode.as_str(), back.auth[0].clone()),
+            ("awsv4", kv("accessKeyId", "AKID"))
+        );
+        let mut none = back.clone();
+        none.auth_mode = "none".into();
+        none.auth.clear();
+        let out = apply(&place, &out, &none).unwrap().unwrap();
+        assert!(!out.contains("auth"), "{out}");
     }
 
     /// Every settings file in Bruno's own collection and e2e fixtures

@@ -101,6 +101,7 @@ but not `NAME`, is an error.
 | `url` | A full URL, or a path added to `{{base_url}}`. Required. |
 | `query` | Table of query parameters, encoded and added to the URL. |
 | `headers` | Table of request headers. |
+| `auth` | How the request signs in: `auth.bearer`, `auth.basic`, `auth.digest`, `auth.oauth2` or `auth.aws` (see [auth.md](auth.md#in-toml-files)). Needs Hermetic 1.1. |
 | `body` | A raw request body (text). |
 | `json` | A request body as JSON; also sets `Content-Type: application/json`. Use `body` or `json`, not both. |
 | `graphql` | A GraphQL query or mutation: sent with POST as `{"query", "variables"}` (see [GraphQL](#graphql)). Use it instead of `body` or `json`. |
@@ -329,14 +330,17 @@ base_url = "https://staging.example.com"
 [headers]              # sent by every test below
 X-App = "hermetic"
 
-[auth]                 # sent by every test that doesn't send its own
+[auth]                 # for every test that doesn't have its own
 bearer = "{{token}}"   # or: basic = { username = "ada", password = "{{password}}" }
 ```
+
+`[auth]` also takes Digest, OAuth 2 and AWS Signature, as `[auth.digest]`,
+`[auth.oauth2]` and `[auth.aws]`: see [auth.md](auth.md#in-toml-files).
 
 `folder.toml` takes the same tables, without `name`. What's nearer wins: a
 test's own header over its folder's, a file's own `[vars]` and `[env.NAME]`
 values over its folder's, and a folder's over the collection's. A test that
-sends its own `Authorization` header (or `basic_auth`) keeps it.
+has its own `auth` (or sends its own `Authorization` header) keeps it.
 
 `hermetic test shop-api` runs every test file in the collection, a folder's
 own files first, then its subfolders, with each test named after its file
