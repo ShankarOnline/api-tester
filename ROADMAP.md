@@ -168,7 +168,7 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       (ports `bruno-query`), a filter box on the response in the app and
       `hermetic send --filter`
 
-## Now: v0.8 to v1.0
+## v0.8, git and more kinds of request (released)
 
 - [x] **Git in the app**: changed files and their diffs, commit (checked
       for secrets first), pull and push, run with the git you have
@@ -177,12 +177,15 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       `errors` in the response; edited in the app
 - [x] **WebSocket tests** in `.toml` files: `send`, `receive`, and the
       messages checked like a response
-- [ ] gRPC requests (after 1.0: they need the service's `.proto` files or
-      server reflection)
+
+## Now: v0.9 and v1.0
+
 - [ ] Security: a CycloneDX SBOM with each release, `cargo deny` and
       `cargo audit` in CI, signed Windows builds, checksums for every download
 - [ ] Nix packaging for the desktop app (crane + bun2nix)
 - [ ] **v1.0**: file formats stable, with a promise not to break them
+- [ ] After 1.0: gRPC requests (they need the service's `.proto` files or
+      server reflection)
 
 ## IDE plugins
 

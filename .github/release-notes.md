@@ -1,14 +1,14 @@
 A preview of **Hermetic**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Formats may still change; feedback is welcome.
 
-**New in 0.7: coming from other tools, and keeping secrets out of git.**
+**New in 0.8: git in the app, GraphQL and WebSocket.**
 
-- **Import from Insomnia, Hoppscotch and HAR**, as well as Postman and OpenAPI: `hermetic import` or Import… in the app. Insomnia's scripts run as they are.
-- **OAuth 2 sign-in in the browser**: the authorization code grant with PKCE. The token is kept in your cache folder, not the collection, and refreshed when it runs out.
-- **Secrets stay out of git**: a `.env` file gives `{{process.env.NAME}}` in every format; `{{keychain.NAME}}` reads the system keychain (`hermetic keychain set NAME`); `hermetic secrets` finds passwords, tokens and keys written into a collection, for a pre-commit hook or CI; and the app asks before saving one.
-- **Response queries**: JSONPath in test files (`"$.items[?(@.sku == 'tea')].price" = [450]`), Bruno's `res('..items[?].id', fn)` in scripts, a filter box on the response in the app, and `hermetic send --filter`.
-- The CLI's tests now run on Windows and macOS as well as Linux; test names read the same on every system.
+- **Git in the app**: the branch chip opens a panel with the changed files and their diffs, commit (checked for secrets first), pull and push. It runs the git you have installed, so your name, signing, hooks and credentials apply.
+- **GraphQL tests** in `.toml` files: `graphql` and `variables`. A response with `errors` fails the test without you asking.
+- **WebSocket tests**: a `ws://` or `wss://` URL with `send` and `receive`; the messages that come back are checked like a response body.
 
-See [docs/import.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/import.md), [docs/auth.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/auth.md) and [docs/secrets.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/secrets.md).
+See [docs/git.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/git.md) and [docs/test-files.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/test-files.md).
+
+**Also in 0.7:** imports from Insomnia, Hoppscotch and HAR; OAuth 2 sign-in in the browser (PKCE); secrets kept out of git (`.env`, the system keychain, `hermetic secrets`, the app asking before a save); and response queries (JSONPath in tests, `res('..items[?].id', fn)` in scripts, a filter box, `hermetic send --filter`).
 
 **Also in 0.6:** suites (folders run in order, with data files), recorded responses played back offline (`--cassette`), and a mock server (`hermetic mock`).
 

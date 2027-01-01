@@ -1201,9 +1201,9 @@ dependencies = [
 
 [[package]]
 name = "field-offset"
-version = "0.3.7"
+version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b0a5cff589680ff103df1735af675a35ebc6c8cf4e380414febcd1d08c7e26a"
+checksum = "ad8997c5852f91b33ca373ba3682ce7bb3f17e42f92b801a138cd9ecec0b596c"
 dependencies = [
  "memoffset",
 ]
@@ -1681,7 +1681,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hermetic"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "hermetic-app"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "hermetic",
