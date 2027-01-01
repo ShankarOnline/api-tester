@@ -29,7 +29,10 @@ Get the desktop app and the CLI from the
 | Linux ARM64 / Raspberry Pi 4–5 | `.AppImage`, `.deb`, `.rpm` | `…-linux-arm64.tar.gz` |
 
 The macOS app and CLI are signed with a Developer ID and notarized by Apple, so
-they open normally. The Windows and Linux builds are not code-signed yet:
+they open normally. The Windows and Linux builds are not code-signed yet
+(Windows signing is being applied for: see the
+[Code signing policy](docs/code-signing-policy.md), which also says what
+Hermetic does with your data and how to remove it):
 
 - **Windows:** SmartScreen says "Windows protected your PC": choose *More info*,
   then *Run anyway*.

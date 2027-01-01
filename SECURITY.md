@@ -42,6 +42,9 @@ The macOS builds are also signed and notarised by Apple. The Windows
 installers are not signed yet, so SmartScreen warns about them: check
 the checksum or the attestation instead.
 
+Who may sign a release, and what is signed, is in the
+[Code signing policy](docs/code-signing-policy.md).
+
 ## What the project checks
 
 On every change, CI refuses a dependency that has a known vulnerability

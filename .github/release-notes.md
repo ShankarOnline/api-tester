@@ -33,6 +33,6 @@
 
 The **macOS** app and CLI are signed and notarized by Apple: they open normally.
 
-The Windows and Linux builds are **not code-signed** yet:
+The Windows and Linux builds are **not code-signed** yet ([Code signing policy](https://github.com/ShankarOnline/hermetic/blob/main/docs/code-signing-policy.md)):
 - **Windows:** at "Windows protected your PC", choose *More info* → *Run anyway*.
 - **Linux AppImage:** `chmod +x Hermetic_*.AppImage`, then run it.

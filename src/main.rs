@@ -509,7 +509,7 @@ fn manual(args: &ManualArgs) -> Result<()> {
     for entry in manual::contents() {
         writeln!(
             out,
-            "  {:<12} {}",
+            "  {:<20} {}",
             manual::short_name(entry.id),
             entry.title
         )?;

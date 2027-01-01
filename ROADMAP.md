@@ -197,7 +197,9 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 
 ## Next
 
-- [ ] Signed Windows builds (needs a code-signing certificate)
+- [ ] Signed Windows builds: free signing for open source projects from
+      SignPath Foundation, being applied for
+      ([Code signing policy](docs/code-signing-policy.md))
 - [ ] gRPC requests (they need the service's `.proto` files or server
       reflection)
 - [ ] WebSocket and GraphQL subscriptions in Bruno collections
