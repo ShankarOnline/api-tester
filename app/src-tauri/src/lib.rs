@@ -1277,6 +1277,88 @@ fn new_http(dir: &str, name: &str) -> Result<String, String> {
     Ok(http_file::request_path(&file, count - 1))
 }
 
+/// A file open in the editor screen.
+#[derive(Debug, Serialize, PartialEq)]
+struct TextFile {
+    path: String,
+    text: String,
+    /// It had Windows line endings (CRLF): saved the same way.
+    crlf: bool,
+    /// It began with a UTF-8 byte-order mark: saved with one.
+    bom: bool,
+}
+
+/// The biggest file the editor opens.
+const TEXT_LIMIT: u64 = 20 * 1024 * 1024;
+
+/// Reads a file for the editor screen: UTF-8 text, line endings made
+/// `\n` (and remembered).
+#[tauri::command]
+fn read_text(path: String) -> Result<TextFile, String> {
+    let size = std::fs::metadata(&path)
+        .map_err(|e| format!("could not open {path}: {e}"))?
+        .len();
+    if size > TEXT_LIMIT {
+        return Err(format!(
+            "{path} is {} MB: the editor opens files up to 20 MB",
+            size / 1024 / 1024
+        ));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("could not read {path}: {e}"))?;
+    let (bom, bytes) = match bytes.strip_prefix(b"\xEF\xBB\xBF") {
+        Some(rest) => (true, rest.to_vec()),
+        None => (false, bytes),
+    };
+    if bytes.contains(&0) {
+        return Err(format!("{path} isn't a text file"));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| format!("{path} isn't UTF-8 text"))?;
+    let crlf = text.contains("\r\n");
+    let text = if crlf {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    };
+    Ok(TextFile {
+        path,
+        text,
+        crlf,
+        bom,
+    })
+}
+
+/// Saves a file from the editor screen, with the line endings and
+/// byte-order mark it had.
+#[tauri::command]
+fn write_text(path: String, text: String, crlf: bool, bom: bool) -> Result<(), String> {
+    let mut out = String::with_capacity(text.len() + 3);
+    if bom {
+        out.push('\u{FEFF}');
+    }
+    if crlf {
+        out.push_str(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+    } else {
+        out.push_str(&text);
+    }
+    let path = PathBuf::from(path);
+    if path.is_dir() {
+        return Err(format!("{} is a folder", path.display()));
+    }
+    write_atomically(&path, &out)
+}
+
+/// The page says whether the editor has unsaved files.
+#[tauri::command]
+fn set_unsaved(unsaved: bool, state: tauri::State<menu::Unsaved>) {
+    state.set(unsaved);
+}
+
+/// Quits, once the page has asked about unsaved files.
+#[tauri::command]
+fn quit(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 /// Opens one of the Help menu's pages in the browser (the About box's
 /// links use it).
 #[tauri::command]
@@ -1291,6 +1373,16 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Inspector::default())
         .manage(menu::Zoom::default())
+        .manage(menu::Unsaved::default())
+        .on_window_event(|window, event| {
+            // Closing the window with unsaved files: the page asks first.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.state::<menu::Unsaved>().get()
+            {
+                api.prevent_close();
+                let _ = window.emit("menu", "file:quit");
+            }
+        })
         .menu(menu::build)
         .on_menu_event(menu::on_event)
         .invoke_handler(tauri::generate_handler![
@@ -1318,7 +1410,11 @@ pub fn run() {
             new_bru,
             folder_settings,
             save_folder_settings,
-            open_help
+            open_help,
+            read_text,
+            write_text,
+            set_unsaved,
+            quit
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hermetic");
@@ -1328,6 +1424,32 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn text_files_keep_their_line_endings() {
+        let dir = std::env::temp_dir().join(format!("hermetic-text-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.md");
+        let path = file.to_string_lossy().to_string();
+        std::fs::write(&file, b"\xEF\xBB\xBF# Notes\r\nline two\r\n").unwrap();
+        let read = read_text(path.clone()).unwrap();
+        assert_eq!(read.text, "# Notes\nline two\n");
+        assert!(read.crlf && read.bom);
+        write_text(path.clone(), format!("{}more\n", read.text), true, true).unwrap();
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            b"\xEF\xBB\xBF# Notes\r\nline two\r\nmore\r\n"
+        );
+        std::fs::write(&file, [0u8, 1, 2]).unwrap();
+        assert!(
+            read_text(path.clone())
+                .unwrap_err()
+                .contains("isn't a text file")
+        );
+        std::fs::write(&file, [0xffu8, 0xfe, 0x41]).unwrap();
+        assert!(read_text(path).unwrap_err().contains("isn't UTF-8"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn webhook_for_the_window() {

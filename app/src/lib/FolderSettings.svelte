@@ -12,6 +12,7 @@
     dir,
     name,
     dirty = $bindable(false),
+    active = true,
     onsaved,
     onmessage,
     onclose,
@@ -19,6 +20,8 @@
     dir: string;
     name: string;
     dirty?: boolean;
+    /** Its screen shows: Ctrl+S is its. */
+    active?: boolean;
     onsaved: () => void;
     onmessage: (text: string, bad?: boolean) => void;
     onclose: () => void;
@@ -62,6 +65,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    if (!active) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
       void save();

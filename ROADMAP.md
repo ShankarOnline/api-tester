@@ -135,6 +135,10 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       grants, the token fetched once per run) and AWS Signature v4, in Bruno
       and OpenCollection files and the app's Auth tab. See
       [docs/auth.md](docs/auth.md).
+- [x] **The app as a desktop app**: File, Edit, View and Help menus, Help
+      links to the docs, an About box, and an **Editor** screen for a quick
+      edit of any file with syntax highlighting (HTML, JavaScript, Rust,
+      Markdown, JSON, YAML, TOML and more)
 
 ## Then: v0.6 to v1.0
 

@@ -9,11 +9,12 @@
   import TestsView from "./lib/TestsView.svelte";
   import CollectionView from "./lib/CollectionView.svelte";
   import About from "./lib/About.svelte";
+  import TextEditor from "./lib/TextEditor.svelte";
 
   /** Which screen shows: remembered between runs. */
-  type Mode = "webhooks" | "tests" | "collections";
+  type Mode = "webhooks" | "tests" | "collections" | "editor";
   const savedMode = localStorage.getItem("mode");
-  let mode = $state<Mode>(savedMode === "tests" || savedMode === "collections" ? savedMode : "webhooks");
+  let mode = $state<Mode>(savedMode === "tests" || savedMode === "collections" || savedMode === "editor" ? savedMode : "webhooks");
   $effect(() => localStorage.setItem("mode", mode));
 
   let host = $state("127.0.0.1");
@@ -99,7 +100,13 @@
 
   // The menu bar's items that the page does (see src-tauri/src/menu.rs).
   let collections: CollectionView;
+  let editor: TextEditor;
   let showAbout = $state(false);
+  /** The editor has unsaved files: quitting asks first (the Rust side
+   * only holds the window then). */
+  let unsaved = $state(false);
+  $effect(() => void invoke("set_unsaved", { unsaved }));
+  const quit = () => void invoke("quit");
   $effect(() => {
     const stopListening = listen<string>("menu", (event) => {
       const id = event.payload;
@@ -107,6 +114,17 @@
       else if (id === "file:open-collection") {
         mode = "collections";
         void collections.openCollection();
+      } else if (id === "file:new") {
+        mode = "editor";
+        editor.newFile();
+      } else if (id === "file:open") {
+        mode = "editor";
+        void editor.openFiles();
+      } else if (id === "file:save-as" && mode === "editor") void editor.saveAs();
+      else if (id === "file:close" && mode === "editor") editor.close();
+      else if (id === "file:quit") {
+        mode = "editor";
+        editor.quit();
       } else if (id === "file:import") {
         mode = "collections";
         void collections.importCollection();
@@ -192,6 +210,7 @@
         <button type="button" role="tab" aria-selected={mode === "webhooks"} onclick={() => (mode = "webhooks")}>Webhooks</button>
         <button type="button" role="tab" aria-selected={mode === "tests"} onclick={() => (mode = "tests")}>Tests</button>
         <button type="button" role="tab" aria-selected={mode === "collections"} onclick={() => (mode = "collections")}>Collections</button>
+        <button type="button" role="tab" aria-selected={mode === "editor"} onclick={() => (mode = "editor")}>Editor</button>
       </div>
     </div>
 
@@ -271,6 +290,7 @@
   <!-- Hidden, not removed, so results stay while you look at webhooks. -->
   <TestsView hidden={mode !== "tests"} />
   <CollectionView bind:this={collections} hidden={mode !== "collections"} />
+  <TextEditor bind:this={editor} active={mode === "editor"} bind:unsaved onquit={quit} />
   {#if showAbout}<About onclose={() => (showAbout = false)} />{/if}
 </div>
 

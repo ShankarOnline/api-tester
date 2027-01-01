@@ -270,7 +270,7 @@
         </section>
       {:else if current?.startsWith(SETTINGS)}
         {#key current}
-          <FolderSettings bind:this={editor} dir={settingsDir} name={folderNames[settingsDir] ?? settingsDir} bind:dirty onsaved={reload} onmessage={notify}
+          <FolderSettings bind:this={editor} dir={settingsDir} name={folderNames[settingsDir] ?? settingsDir} bind:dirty active={!hidden} onsaved={reload} onmessage={notify}
             onclose={() => select("")} />
         {/key}
       {:else if current}

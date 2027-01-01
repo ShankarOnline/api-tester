@@ -62,6 +62,20 @@ fn link(id: &str) -> Option<String> {
     })
 }
 
+/// Whether the editor screen has files with unsaved changes, as the page
+/// last said. Only then are quitting and closing the window held for it.
+#[derive(Default)]
+pub struct Unsaved(std::sync::atomic::AtomicBool);
+
+impl Unsaved {
+    pub fn get(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub fn set(&self, unsaved: bool) {
+        self.0.store(unsaved, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// How far the page is zoomed (1.0 is 100%).
 #[derive(Default)]
 pub struct Zoom(Mutex<Option<f64>>);
@@ -76,16 +90,21 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         "&File",
         true,
         &[
+            &item("file:new", "New file", Some("CmdOrCtrl+N"))?,
+            &item("file:open", "Open file…", Some("CmdOrCtrl+O"))?,
+            &sep()?,
             &item(
                 "file:open-collection",
                 "Open collection…",
-                Some("CmdOrCtrl+O"),
+                Some("CmdOrCtrl+Shift+O"),
             )?,
             &item("file:import", "Import Postman or OpenAPI…", None)?,
             &sep()?,
             // No shortcut here: the page already answers Ctrl+S, and a
             // menu shortcut would take the key from it.
             &item("file:save", "Save (Ctrl+S)", None)?,
+            &item("file:save-as", "Save as…", Some("CmdOrCtrl+Shift+S"))?,
+            &item("file:close", "Close file", Some("CmdOrCtrl+W"))?,
             &sep()?,
             &item("file:quit", "Quit", Some("CmdOrCtrl+Q"))?,
         ],
@@ -113,6 +132,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &item("view:webhooks", "Webhooks", Some("CmdOrCtrl+1"))?,
             &item("view:tests", "Tests", Some("CmdOrCtrl+2"))?,
             &item("view:collections", "Collections", Some("CmdOrCtrl+3"))?,
+            &item("view:editor", "Editor", Some("CmdOrCtrl+4"))?,
             &sep()?,
             &item("view:zoom-in", "Zoom in", Some("CmdOrCtrl+="))?,
             &item("view:zoom-out", "Zoom out", Some("CmdOrCtrl+-"))?,
@@ -160,7 +180,8 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     let id = event.id().as_ref();
     let window = app.get_webview_window("main");
     match id {
-        "file:quit" => app.exit(0),
+        // With unsaved files the page asks first, then calls `quit`.
+        "file:quit" if !app.state::<Unsaved>().get() => app.exit(0),
         "view:fullscreen" => {
             if let Some(w) = window {
                 let full = w.is_fullscreen().unwrap_or(false);
