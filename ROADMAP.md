@@ -88,7 +88,7 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 - [x] **Collection and folder environments**, shared by every test file in
       them (`[env.NAME]` in `hermetic.toml` or `folder.toml`)
 
-## Now: v0.4, scripts and API docs
+## v0.4, scripts and API docs (released)
 
 - [x] **Pre- and post-request scripts**, like Bruno: JavaScript in an
       embedded engine (QuickJS, through `rquickjs`) with Bruno's `bru`,
