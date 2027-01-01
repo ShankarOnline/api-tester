@@ -451,8 +451,14 @@ struct FileResult<'a> {
 /// Runs a test file, sending each result to the window as a "test-result"
 /// event as soon as it is known. Returns the totals.
 #[tauri::command]
-async fn run_test_file(app: AppHandle, path: String, env: Option<String>) -> Result<Tally, String> {
-    let (file, overrides) = load_tests(&path, env.as_deref())?;
+async fn run_test_file(
+    app: AppHandle,
+    path: String,
+    env: Option<String>,
+    developer: Option<bool>,
+) -> Result<Tally, String> {
+    let (mut file, overrides) = load_tests(&path, env.as_deref())?;
+    file.set_developer_mode(developer.unwrap_or(false));
     let client = test_client()?;
     runner::run_file_with(&client, &file, &overrides, |result| {
         // If the window has gone there is no one to tell: carry on.
@@ -1042,8 +1048,10 @@ async fn send_bru(
     request: BruRequest,
     env: Option<String>,
     saved: Vars,
+    developer: Option<bool>,
 ) -> Result<Exchange, String> {
-    let (case, vars) = bru_request(&path, &request, env.as_deref(), &saved)?;
+    let (mut case, vars) = bru_request(&path, &request, env.as_deref(), &saved)?;
+    case.developer = developer.unwrap_or(false);
     runner::send_one(&test_client()?, &case, &vars)
         .await
         .map_err(|e| match e.downcast_ref::<reqwest::Error>() {
@@ -1421,6 +1429,7 @@ mod tests {
                 ms: 5,
                 failures: vec!["status: expected 200, got 500".into()],
             },
+            logs: Vec::new(),
         };
         let json = serde_json::to_value(FileResult {
             path: "a.toml",

@@ -27,6 +27,18 @@
   /** Values saved by responses this session (Vars tab, "from the response"). */
   let session = $state<Record<string, unknown>>({});
   let filter = $state("");
+  /** Developer Mode for this collection, on this machine only: a
+   * repository can't turn it on for itself. */
+  let developer = $state(false);
+  $effect(() => {
+    developer = !!collection && localStorage.getItem(`developer:${collection.root}`) === "1";
+  });
+  function setDeveloper(on: boolean) {
+    if (!collection) return;
+    developer = on;
+    if (on) localStorage.setItem(`developer:${collection.root}`, "1");
+    else localStorage.removeItem(`developer:${collection.root}`);
+  }
 
   /** A run of a folder or the whole collection. */
   let run = $state<{ path: string; name: string; results: { name: string; outcome: Outcome }[]; tally: Tally | null; error: string | null } | null>(null);
@@ -108,7 +120,7 @@
     run = { path: node.path, name: node.name, results: [], tally: null, error: null };
     showRun = true;
     try {
-      run.tally = await invoke<Tally>("run_test_file", { path: node.path, env: env || null });
+      run.tally = await invoke<Tally>("run_test_file", { path: node.path, env: env || null, developer });
     } catch (e) {
       run.error = String(e);
     }
@@ -176,6 +188,10 @@
       <div class="tree" role="tree" aria-label="Requests">
         {@render folder(collection.tree, 0, true)}
       </div>
+      <label class="devmode" title="Developer Mode lets this collection's scripts run external commands (#!python3, #!node…). Scripts otherwise run sandboxed: no files, network or processes. Remembered on this computer only.">
+        <input type="checkbox" checked={developer} onchange={(e) => setDeveloper(e.currentTarget.checked)} />
+        Developer Mode{#if developer}<span class="warn"> · scripts can run commands</span>{/if}
+      </label>
       {#if collection.notes.length}
         <details class="notes">
           <summary>{collection.notes.length} thing{collection.notes.length === 1 ? "" : "s"} Hermetic doesn't run yet</summary>
@@ -232,7 +248,7 @@
         {/key}
       {:else if current}
         {#key current}
-          <BruEditor bind:this={editor} path={current} active={!hidden} {env} {known} bind:session bind:dirty onsaved={reload} onmessage={notify} />
+          <BruEditor bind:this={editor} path={current} active={!hidden} {env} {known} {developer} bind:session bind:dirty onsaved={reload} onmessage={notify} />
         {/key}
       {:else}
         <div class="empty">
@@ -330,6 +346,9 @@
   .dirty { margin-left: auto; color: var(--accent); font-size: 11px; }
   .add { padding: 2px 10px 4px; }
   .add input { width: 100%; min-height: 28px; }
+  .devmode { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+  .devmode input { accent-color: var(--accent); }
+  .devmode .warn { color: var(--bad); }
   .notes { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); max-height: 30%; overflow: auto; }
   .notes ul { margin: 6px 0 0; padding-left: 18px; }
   .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }

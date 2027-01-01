@@ -72,6 +72,10 @@
         <h4>Saved</h4>
         <table class="kv"><tbody>{#each Object.entries(x.saved) as [k, v] (k)}<tr><th scope="row">{k}</th><td>{JSON.stringify(v)}</td></tr>{/each}</tbody></table>
       {/if}
+      {#if x.logs?.length}
+        <h4>Console</h4>
+        <pre class="console">{x.logs.join("\n")}</pre>
+      {/if}
       {#each x.notes as n, i (i)}<p class="hint">{n}</p>{/each}
     {/if}
   </div>
@@ -103,6 +107,7 @@
   .good-line { margin: 0 0 10px; color: var(--good); font-weight: 600; }
   .failures { list-style: none; margin: 0 0 10px; padding: 0; font: 13px var(--mono); color: var(--bad); }
   .failures li { padding: 3px 0; }
+  .console { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: var(--tint); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; }
   .sent { margin: 0; font: 13px/1.6 var(--mono); white-space: pre-wrap; word-break: break-word; }
   .kv { width: 100%; border-collapse: collapse; font: 13px var(--mono); }
   .kv th, .kv td { text-align: left; vertical-align: top; padding: 5px 8px; border-bottom: 1px solid var(--line); }

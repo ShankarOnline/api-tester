@@ -15,6 +15,7 @@ pub mod http_edit;
 pub mod http_file;
 pub mod opencollection;
 pub mod runner;
+pub mod script;
 pub mod settings_edit;
 pub mod signature;
 pub mod testfile;

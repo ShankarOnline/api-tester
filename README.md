@@ -114,6 +114,13 @@ other tools read it as a comment. The app's **Collections** screen opens a
 folder of them as a tree and edits them request by request. See
 [docs/http.md](docs/http.md).
 
+**Scripts** run before a request and after its response, written for
+Bruno (`bru`, `req`, `res`, `test`, `expect`), Postman (`pm`) or the
+JetBrains HTTP Client (`client`), in any of the formats. They run in a
+sandbox with no files, network or processes; Developer Mode (`--dev`) lets
+a script be an external command in any language. See
+[docs/scripts.md](docs/scripts.md).
+
 **Hermetic's own `.toml` test files** make a collection too: put a
 `hermetic.toml` at the top of a folder (and `folder.toml` in subfolders) for
 variables, environments, headers and auth that every file below shares. The

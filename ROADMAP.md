@@ -90,14 +90,19 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 
 ## Now: v0.4, scripts and API docs
 
-- [ ] **Pre- and post-request scripts**, like Bruno: JavaScript in an
-      embedded engine (QuickJS, through `rquickjs`) with Bruno's and
-      Postman's `bru`/`pm`, `req` and `res` objects; Rhai; external
-      commands (Node, Python, Kotlin, Gradle, …) fed JSON; and no-code steps.
+- [x] **Pre- and post-request scripts**, like Bruno: JavaScript in an
+      embedded engine (QuickJS, through `rquickjs`) with Bruno's `bru`,
+      `req`, `res`, `test` and `expect`, Postman's `pm` and the JetBrains
+      `client`/`response`; collection and folder scripts around a request's
+      own; external commands (Node, Python, Bash, …) fed JSON. In `.bru`,
+      YAML, `.http` and `.toml` files, run from the CLI and edited in the
+      app's Script and Tests tabs. See [docs/scripts.md](docs/scripts.md).
       (Ports `bruno-js`.)
-- [ ] **Safe Mode and Developer Mode**: scripts run sandboxed by default (no
-      files, network or processes); Developer Mode gives full access and is
-      needed for external commands; chosen per folder and remembered
+- [x] **Safe Mode and Developer Mode**: scripts run sandboxed by default (no
+      files, network or processes, with time and memory limits); Developer
+      Mode (`--dev`, or the app's switch, remembered per collection on this
+      computer) is needed for external commands
+- [ ] Rhai scripts and no-code steps
 - [ ] **API docs when the developer wrote none**: infer an OpenAPI 3.1 spec
       (Swagger / FastAPI style) from the requests Hermetic sends and the
       responses it sees: paths with parameters (`/users/{id}`), methods,

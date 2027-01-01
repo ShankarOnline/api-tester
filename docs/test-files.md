@@ -118,6 +118,31 @@ Anything left out is not checked.
 JSON Pointers ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)) start
 with `/` and name keys and array indexes: `/items/0/id`.
 
+## Scripts
+
+A test can run JavaScript before its request and after its response:
+
+```toml
+[[test]]
+name = "Create user"
+method = "POST"
+url = "/users"
+json = { name = "Ada" }
+
+[test.script]
+pre = '''
+req.setHeader("X-Request-Id", "run-" + Date.now());
+'''
+post = '''
+test("made a user", () => expect(res.body.id).to.be.a("number"));
+bru.setVar("user_id", res.body.id);
+'''
+```
+
+Scripts use Bruno's `bru`, `req`, `res`, `test` and `expect`, Postman's
+`pm`, or the JetBrains `client`, and run sandboxed. See
+[scripts.md](scripts.md).
+
 ## Webhooks in a test
 
 When any test has a `[test.webhook]` table, Hermetic starts a webhook

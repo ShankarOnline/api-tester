@@ -65,13 +65,16 @@ Assertions and post-response variables can read `res.status`,
 
 ## Not yet
 
-When it loads a collection, Hermetic lists the scripts, auth modes, bodies
-and request kinds below that it can't run yet, and runs everything else:
+**Scripts and JavaScript tests** run (`script:pre-request`,
+`script:post-response`, `tests`, and post-response variables that are
+JavaScript expressions), the collection's and folders' around each
+request's own, sandboxed: see [scripts.md](scripts.md).
 
-- **Scripts and JavaScript tests** (`script:pre-request`,
-  `script:post-response`, `tests`, and assertions or variables that are
-  JavaScript expressions): they come with scripts in v0.4. A request that
-  needs a variable only a script would set is skipped, saying which.
+When it loads a collection, Hermetic lists the auth modes, bodies and
+request kinds below that it can't run yet, and runs everything else:
+
+- **Assertions** whose left side is JavaScript rather than `res.status`,
+  `res.headers.NAME` or a `res.body` path: write them as a `test()`.
 - **Auth**: OAuth 1 and 2, Digest, NTLM, AWS Signature, WSSE, Akamai
   EdgeGrid.
 - **Bodies**: multipart forms and files.

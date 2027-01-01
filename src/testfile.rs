@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::assert::{Assertion, Expr};
 use crate::fixture::Fixture;
+use crate::script::{Script, Scripts};
 use crate::signature::Signature;
 use crate::vars::{self, Vars};
 
@@ -177,6 +178,16 @@ pub struct TestCase {
     pub webhook: Option<Webhook>,
     /// Sign the request's body (sets the scheme's signature header).
     pub sign: Option<Signature>,
+    /// `script.pre` and `script.post`: JavaScript (or a `#!` command) run
+    /// before the request and after the response.
+    #[serde(default)]
+    script: ScriptToml,
+    /// Every script this test runs: the collection's and folders' too.
+    #[serde(skip)]
+    pub scripts: Scripts,
+    /// Developer Mode: scripts may run external commands.
+    #[serde(skip)]
+    pub developer: bool,
 
     // The fields below come from Bruno collections (see `bruno.rs`); a
     // `.toml` file can't set them yet.
@@ -199,6 +210,14 @@ pub struct TestCase {
     /// What Hermetic can't do yet for this request, told when it's loaded.
     #[serde(skip)]
     pub notes: Vec<String>,
+}
+
+/// A test's own scripts in a `.toml` file.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptToml {
+    pre: Option<String>,
+    post: Option<String>,
 }
 
 /// What the response should look like. Anything left out is not checked.
@@ -285,11 +304,29 @@ impl TestFile {
             }
         }
         for case in &mut file.tests {
+            if let Some(pre) = case.script.pre.take() {
+                case.scripts.pre.push(Script::new(pre, ""));
+            }
+            if let Some(post) = case.script.post.take() {
+                case.scripts.post.push(Script::new(post, ""));
+            }
             case.load_replay(dir)
                 .and_then(|()| case.validate())
                 .with_context(|| format!("in test {:?}", case.name))?;
         }
         Ok(file)
+    }
+
+    /// True if any test runs a script (which may set any variable).
+    pub fn has_scripts(&self) -> bool {
+        self.tests.iter().any(|t| !t.scripts.is_empty())
+    }
+
+    /// Lets (or stops) this file's scripts run external commands.
+    pub fn set_developer_mode(&mut self, on: bool) {
+        for case in &mut self.tests {
+            case.developer = on;
+        }
     }
 
     /// Where to run a webhook catcher for this file, if it needs one: when it
@@ -345,6 +382,7 @@ impl TestFile {
                 if !known.contains(name.as_str())
                     && !vars::is_set(&name, &known_vars)
                     && !self.bruno
+                    && !self.has_scripts()
                 {
                     if name == BASE_URL_VAR && case.url.starts_with('/') {
                         bail!(
@@ -440,12 +478,22 @@ impl TestCase {
             form: Vec::new(),
             basic_auth: None,
             notes: Vec::new(),
+            script: ScriptToml::default(),
+            scripts: Scripts::default(),
+            developer: false,
         }
     }
 
     /// The names of the variables this test saves for later ones.
     pub fn saves(&self) -> impl Iterator<Item = &String> {
         self.save.keys().chain(self.save_from.keys())
+    }
+
+    /// Sets the HTTP method (a script may change it).
+    pub fn set_method(&mut self, method: &str) {
+        if self.method.as_deref().map(str::to_uppercase) != Some(method.to_uppercase()) {
+            self.method = Some(method.to_uppercase());
+        }
     }
 
     /// The HTTP method; "post" and "POST" both work.

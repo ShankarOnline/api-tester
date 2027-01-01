@@ -190,8 +190,8 @@ pub fn read(test: &EditTest) -> BruRequest {
             .map(|r| kv(&r.name, &pointer_to_expr(&r.value)))
             .collect(),
         asserts,
-        script_pre: String::new(),
-        script_post: String::new(),
+        script_pre: test.script_pre.trim_end().to_string(),
+        script_post: test.script_post.trim_end().to_string(),
         tests: String::new(),
         docs: String::new(),
     }
@@ -208,10 +208,6 @@ pub fn write(old: &EditTest, new: &BruRequest) -> Result<EditTest> {
         (
             "variables before the request (use [vars] in the file)",
             !new.vars_pre.is_empty(),
-        ),
-        (
-            "scripts (they come in v0.4)",
-            !(new.script_pre.is_empty() && new.script_post.is_empty()),
         ),
         ("JavaScript tests (use Assert)", !new.tests.is_empty()),
         ("docs", !new.docs.is_empty()),
@@ -237,6 +233,12 @@ pub fn write(old: &EditTest, new: &BruRequest) -> Result<EditTest> {
         bail!("a .toml test can't keep a row switched off: remove it instead");
     }
     test.name = new.name.clone();
+    if new.script_pre != was.script_pre {
+        test.script_pre = new.script_pre.clone();
+    }
+    if new.script_post != was.script_post {
+        test.script_post = new.script_post.clone();
+    }
     if !new.method.eq_ignore_ascii_case(if old.method.is_empty() {
         "get"
     } else {
@@ -469,6 +471,30 @@ expect.body_contains = "ada"
                 "[vars]\nbase_url = \"http://localhost:3000\"\n\n[[test]]\nname = \"Create user\""
             ),
             "{out}"
+        );
+    }
+
+    #[test]
+    fn scripts_are_edited() {
+        let mut r = read(&test(1));
+        r.script_pre = "bru.setVar(\"q\", \"grace\");".into();
+        r.script_post = "test(\"ok\", () => expect(res.status).to.equal(200));".into();
+        let t = write(&test(1), &r).unwrap();
+        let mut doc = edit::read(FILE).unwrap();
+        doc.tests[1] = t;
+        let out = edit::apply(FILE, &doc).unwrap();
+        assert!(
+            out.contains("[test.script]\npre = \'\'\'\nbru.setVar(\"q\", \"grace\");\n\'\'\'\npost = \'\'\'\ntest(\"ok\", () => expect(res.status).to.equal(200));\n\'\'\'\n"),
+            "{out}"
+        );
+        // It reads back, runs as the file says, and saves unchanged.
+        let back = edit::read(&out).unwrap();
+        assert_eq!(read(&back.tests[1]), r);
+        assert_eq!(edit::apply(&out, &back).unwrap(), out);
+        let file = crate::testfile::TestFile::parse(&out).unwrap();
+        assert_eq!(
+            file.tests[1].scripts.pre[0].code,
+            "bru.setVar(\"q\", \"grace\");\n"
         );
     }
 

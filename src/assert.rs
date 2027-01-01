@@ -295,7 +295,9 @@ impl Assertion {
     /// Reads an assertion; Err says why Hermetic can't check it yet.
     pub fn parse(lhs: &str, value: &str) -> Result<Assertion, String> {
         let expr = Expr::parse(lhs).ok_or_else(|| {
-            format!("{lhs} is JavaScript, not checked yet (scripts come in v0.4)")
+            format!(
+                "{lhs} is JavaScript, which an assertion can't run: check it with test() in the Tests tab"
+            )
         })?;
         // Bruno's parseAssertionOperator: an operator word, then the value;
         // with no known operator, the whole text is compared with `eq`.
@@ -652,7 +654,7 @@ mod tests {
                 .contains("not a number")
         );
         let err = Assertion::parse("res.body.x.toString()", "eq 1").unwrap_err();
-        assert!(err.contains("not checked yet"), "{err}");
+        assert!(err.contains("check it with test()"), "{err}");
         let err = Assertion::parse("res.body.x", "matches (").unwrap_err();
         assert!(err.contains("bad pattern"), "{err}");
     }

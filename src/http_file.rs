@@ -36,8 +36,9 @@
 //! - Hermetic's own: `# @assert expression operator value`, Bruno's
 //!   assertions, which the other tools read as comments.
 //!
-//! JetBrains' response handler scripts (`> {% ... %}`) wait for scripts in
-//! v0.4; the rest of each request runs now.
+//! JetBrains' scripts run too: `< {% ... %}` before the request and
+//! `> {% ... %}` (or `> handler.js`) after the response, with `client`,
+//! `request` and `response` as the IDE gives them (see `script.rs`).
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -47,6 +48,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::assert::{Assertion, Expr};
+use crate::script::Script;
 use crate::testfile::{TestCase, TestFile};
 use crate::vars::{self, Vars};
 
@@ -782,17 +784,28 @@ fn to_test(
             _ => {}
         }
     }
-    if request.pre_script.is_some() {
-        case.notes.push(
-            "its pre-request script runs once Hermetic has scripts (v0.4); the request runs now"
-                .into(),
-        );
+    // JetBrains' scripts: `< {% %}` before the request, `> {% %}` (or
+    // `> handler.js`) after the response.
+    if let Some(code) = request.pre_script.as_ref().filter(|c| !c.trim().is_empty()) {
+        case.scripts.pre.push(Script::new(code.clone(), ""));
     }
-    if request.extras.iter().any(|e| e.starts_with("> ")) {
-        case.notes.push(
-            "its response handler script runs once Hermetic has scripts (v0.4); the request runs now"
-                .into(),
-        );
+    if let Some(code) = request.handler.as_ref().filter(|c| !c.trim().is_empty()) {
+        case.scripts.post.push(Script::new(code.clone(), ""));
+    }
+    for extra in &request.extras {
+        let Some(file) = extra.strip_prefix("> ").map(str::trim) else {
+            continue;
+        };
+        if file.starts_with("{%") {
+            continue;
+        }
+        let path = dir.join(file);
+        match std::fs::read_to_string(&path) {
+            Ok(code) => case.scripts.post.push(Script::new(code, file)),
+            Err(e) => case
+                .notes
+                .push(format!("its response handler {file} can't be read: {e}")),
+        }
     }
     Ok(case)
 }
@@ -1332,10 +1345,10 @@ a=1
         assert_eq!(search.headers["Accept"], "text/plain,text/html");
         assert_eq!(upload.url, "https://example.com:8443/upload");
         assert_eq!(upload.body.as_deref(), Some("a=1&b=2"));
-        assert!(
-            file.notes.iter().any(|n| n.contains("v0.4")),
-            "{:?}",
-            file.notes
+        assert_eq!(
+            login.scripts.post.len(),
+            1,
+            "the handler runs after the response"
         );
     }
 

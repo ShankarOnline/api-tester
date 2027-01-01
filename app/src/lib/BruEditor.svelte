@@ -16,6 +16,7 @@
     dirty = $bindable(false),
     onsaved,
     onmessage,
+    developer = false,
   }: {
     path: string;
     /** False while its screen is hidden: keys are for the screen that shows. */
@@ -30,6 +31,8 @@
     /** After a save (the name may have changed). */
     onsaved: () => void;
     onmessage: (text: string, bad?: boolean) => void;
+    /** Developer Mode: scripts may run external commands. */
+    developer?: boolean;
   } = $props();
 
   let req = $state<BruRequest | null>(null);
@@ -81,7 +84,7 @@
     if (!req || sending) return;
     sending = true;
     try {
-      const exchange = await invoke<Exchange>("send_bru", { path, request: req, env: env || null, saved: session });
+      const exchange = await invoke<Exchange>("send_bru", { path, request: req, env: env || null, saved: session, developer });
       result = { exchange, error: null };
       Object.assign(session, exchange.saved);
       responseTab = exchange.failures.length ? "checks" : "response";
@@ -223,7 +226,7 @@
   ] as const;
   const tabs = $derived(
     isHttp ? allTabs.filter(([id]) => id !== "vars" && id !== "tests")
-    : isToml ? allTabs.filter(([id]) => !["script", "tests", "docs"].includes(id))
+    : isToml ? allTabs.filter(([id]) => !["tests", "docs"].includes(id))
     : allTabs,
   );
 
@@ -362,16 +365,16 @@
             </p>
           {:else if tab === "script"}
             {#if isHttp}
-              <p class="hint">JetBrains scripts (<code>{"< {% … %}"}</code> before the request, <code>{"> {% … %}"}</code> after), kept in the file; Hermetic runs scripts from v0.4, in a sandbox.</p>
+              <p class="hint">JetBrains scripts: <code>{"< {% … %}"}</code> before the request, <code>{"> {% … %}"}</code> after, with <code>client</code>, <code>request</code> and <code>response</code>.</p>
             {:else}
-              <p class="hint">Kept in the file and run by Bruno; Hermetic runs scripts from v0.4, in a sandbox.</p>
+              <p class="hint">JavaScript, run in a sandbox (no files, network or processes). Use <code>bru</code>, <code>req</code> and <code>res</code> as in Bruno, or Postman's <code>pm</code>; <code>console.log</code> shows under Checks.</p>
             {/if}
             <h4>Before the request</h4>
             <textarea bind:value={req.script_pre} rows="8" spellcheck="false" aria-label="Pre-request script" placeholder={'bru.setVar("token", "...");'}></textarea>
             <h4>After the response</h4>
             <textarea bind:value={req.script_post} rows="8" spellcheck="false" aria-label="Post-response script"></textarea>
           {:else if tab === "tests"}
-            <p class="hint">JavaScript tests, kept in the file and run by Bruno; Hermetic runs them from v0.4. The Assert tab is checked now.</p>
+            <p class="hint">JavaScript tests, run after the response: each <code>test()</code> that fails is a failed check.</p>
             <textarea bind:value={req.tests} rows="14" spellcheck="false" aria-label="Tests"
               placeholder={'test("is ok", function () {\n  expect(res.status).to.equal(200);\n});'}></textarea>
           {:else if tab === "docs"}

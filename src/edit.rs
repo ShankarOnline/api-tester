@@ -58,6 +58,12 @@ pub struct EditTest {
     pub expect_json: Vec<Row>,
     /// Variable name -> JSON Pointer.
     pub save: Vec<Row>,
+    /// `script.pre` and `script.post`: JavaScript run before the request
+    /// and after the response.
+    #[serde(default)]
+    pub script_pre: String,
+    #[serde(default)]
+    pub script_post: String,
     /// Parts of this test the editor shows but doesn't change, like
     /// "webhook" or "sign".
     #[serde(default)]
@@ -74,7 +80,7 @@ pub struct EditDoc {
 
 /// The keys of a test the editor handles itself.
 const EDITED: &[&str] = &[
-    "name", "method", "url", "query", "headers", "body", "json", "expect", "save",
+    "name", "method", "url", "query", "headers", "body", "json", "expect", "save", "script",
 ];
 
 /// Reads a test file for the editor. It doesn't need to be a valid test
@@ -158,6 +164,16 @@ fn read_test(index: usize, t: &Table) -> EditTest {
         body_contains: text(expect, "body_contains"),
         expect_json: table_rows(expect, "json"),
         save: table_rows(t, "save"),
+        script_pre: t
+            .get("script")
+            .and_then(Item::as_table_like)
+            .map(|s| text(s, "pre"))
+            .unwrap_or_default(),
+        script_post: t
+            .get("script")
+            .and_then(Item::as_table_like)
+            .map(|s| text(s, "post"))
+            .unwrap_or_default(),
         other: t
             .iter()
             .map(|(key, _)| key)
@@ -267,8 +283,52 @@ pub fn apply(text: &str, edit: &EditDoc) -> Result<String> {
     Ok(doc.to_string())
 }
 
+/// A script as a TOML multi-line string: `"""` with the code as it is,
+/// unless the code would need escapes, then a plain string.
+fn script_value(code: &str) -> toml_edit::Value {
+    let literal = format!("\'\'\'\n{code}\n\'\'\'");
+    if !code.contains("\'\'\'")
+        && let Ok(value) = literal.parse::<toml_edit::Value>()
+        && value.as_str() == Some(&format!("{code}\n"))
+    {
+        return value;
+    }
+    toml_edit::Value::from(code)
+}
+
+/// Sets `script.pre` / `script.post`, keeping one that didn't change as
+/// it was written.
+fn write_scripts(t: &mut Table, test: &EditTest) -> Result<()> {
+    if test.script_pre.trim().is_empty() && test.script_post.trim().is_empty() {
+        t.remove("script");
+        return Ok(());
+    }
+    if t.get("script").is_none() {
+        let mut table = Table::new();
+        table.set_dotted(false);
+        t.insert("script", Item::Table(table));
+    }
+    let script = t
+        .get_mut("script")
+        .and_then(Item::as_table_like_mut)
+        .context("script must be a table")?;
+    for (key, code) in [("pre", &test.script_pre), ("post", &test.script_post)] {
+        let old = script
+            .get(key)
+            .and_then(Item::as_str)
+            .map(|s| s.trim_end().to_string());
+        if code.trim().is_empty() {
+            script.remove(key);
+        } else if old.as_deref() != Some(code.trim_end()) {
+            script.insert(key, Item::Value(script_value(code.trim_end())));
+        }
+    }
+    Ok(())
+}
+
 fn write_test(t: &mut Table, test: &EditTest) -> Result<()> {
     set_text(t, "name", &test.name);
+    write_scripts(t, test)?;
     let method = test.method.trim().to_uppercase();
     if method.is_empty() {
         t.remove("method");

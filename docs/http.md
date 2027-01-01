@@ -82,8 +82,9 @@ File variables win over environment values, as in REST Client.
 
 ## Checks
 
-The `.http` format has no checks of its own (JetBrains writes them in
-JavaScript, which waits for scripts in v0.4). Hermetic reads Bruno's
+The `.http` format has no checks of its own: JetBrains writes them in
+JavaScript, in a response handler (`> {% client.test(...) %}`), which
+Hermetic runs (see [scripts.md](scripts.md)). Hermetic also reads Bruno's
 assertions from comments above the request line, which the other tools
 skip:
 
@@ -131,9 +132,6 @@ screen also adds and runs `.http` files.
 
 ## Not yet
 
-- JetBrains response handler scripts (`> {% ... %}` and `> script.js`):
-  Hermetic says which requests have one, and sends the requests without
-  running them. Scripts come in v0.4.
 - `# @prompt`: give the value with `--var name=value` instead.
 - `# @no-redirect`: redirects are still followed.
 - Binary files in bodies (like images in a multipart upload).

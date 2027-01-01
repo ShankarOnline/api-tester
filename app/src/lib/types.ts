@@ -144,6 +144,8 @@ export interface Exchange {
   /** Values `save` picked out of the response. */
   saved: Record<string, unknown>;
   notes: string[];
+  /** What its scripts printed (console.log). */
+  logs?: string[];
 }
 
 /** A row that can be switched off, as in Bruno's tables. */

@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use crate::assert::Expr;
 use crate::catcher::{self, Captured};
 use crate::check::{Response, check};
+use crate::script::{self, Phase, ScriptRequest, ScriptResponse};
 use crate::signature;
 use crate::testfile::{CATCHER_VAR, TestCase, TestFile, Webhook};
 use crate::vars::Vars;
@@ -36,6 +37,9 @@ pub struct TestResult {
     pub index: usize,
     pub name: String,
     pub outcome: Outcome,
+    /// What its scripts printed (console.log).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -66,13 +70,15 @@ pub async fn run_files(
     env: Option<&str>,
     cli_vars: &Vars,
     timeout: Duration,
+    developer: bool,
 ) -> Result<bool> {
     // Load and check every file first, so a mistake in one fails before
     // any request is sent.
     let files = paths
         .iter()
         .map(|path| {
-            let file = TestFile::load_any(path)?;
+            let mut file = TestFile::load_any(path)?;
+            file.set_developer_mode(developer);
             let overrides = file
                 .overrides(env, cli_vars)
                 .and_then(|vars| file.check_variables(&vars).map(|()| vars))
@@ -138,6 +144,9 @@ fn print_result(out: &mut impl Write, result: &TestResult) -> Result<()> {
         )?,
         Outcome::Skipped { why: Some(why), .. } => writeln!(out, "  - {name} (skipped: {why})")?,
     }
+    for line in &result.logs {
+        writeln!(out, "      │ {line}")?;
+    }
     Ok(())
 }
 
@@ -172,15 +181,16 @@ pub async fn run_file_with(
     // Variables that a failed or skipped test would have saved.
     let mut unavailable: HashSet<String> = HashSet::new();
     let mut tally = Tally::default();
+    let scripted = file.has_scripts();
 
     for (index, case) in file.tests.iter().enumerate() {
         let needs = case.variables_used();
         let skip = match needs.iter().find(|name| unavailable.contains(*name)) {
             Some(name) => Some((name, None)),
             // A Bruno request may use a variable that only a script sets.
-            None if file.bruno => needs.iter().find(|name| !crate::vars::is_set(name, &vars)).map(|name| {
+            None if file.bruno && !scripted => needs.iter().find(|name| !crate::vars::is_set(name, &vars)).map(|name| {
                 (name, Some(format!(
-                    "needs {{{{{name}}}}}, which nothing sets: set it with --var, or a script may set it once scripts run (v0.4)"
+                    "needs {{{{{name}}}}}, which nothing sets: set it with --var or in an environment"
                 )))
             }),
             None => None,
@@ -194,20 +204,36 @@ pub async fn run_file_with(
                     needs: name.to_string(),
                     why,
                 },
+                logs: Vec::new(),
             })?;
             unavailable.extend(case.saves().cloned());
             continue;
         }
 
         let started = Instant::now();
-        let failures = match run_case(client, case, &vars, catcher.as_mut()).await {
-            Ok(saved) => {
-                vars.extend(saved);
-                Vec::new()
-            }
-            Err(failures) => failures,
-        };
+        let ran = run_case(client, case, &vars, catcher.as_mut()).await;
         let ms = started.elapsed().as_millis() as u64;
+        // Variables a script set are kept even when a check failed, as in
+        // Bruno; `save` only counts when the test passed.
+        vars.extend(ran.script_vars);
+        if let Some(why) = ran.skipped {
+            tally.skipped += 1;
+            unavailable.extend(case.saves().cloned());
+            on_result(&TestResult {
+                index,
+                name: case.name.clone(),
+                outcome: Outcome::Skipped {
+                    needs: String::new(),
+                    why: Some(why),
+                },
+                logs: ran.logs,
+            })?;
+            continue;
+        }
+        let failures = ran.failures;
+        if failures.is_empty() {
+            vars.extend(ran.saved);
+        }
 
         let outcome = if failures.is_empty() {
             tally.passed += 1;
@@ -221,38 +247,257 @@ pub async fn run_file_with(
             index,
             name: case.name.clone(),
             outcome,
+            logs: ran.logs,
         })?;
     }
     Ok(tally)
 }
 
-/// Runs one test. Ok holds the variables it saved; Err lists what went wrong.
+/// What running one test came to.
+#[derive(Debug, Default)]
+struct Ran {
+    /// What went wrong; empty if it passed.
+    failures: Vec<String>,
+    /// Values its `save` and `save_from` picked out (kept if it passed).
+    saved: Vars,
+    /// Variables its scripts set (kept either way).
+    script_vars: Vars,
+    logs: Vec<String>,
+    /// A script skipped it (`bru.runner.skipRequest()`).
+    skipped: Option<String>,
+}
+
+/// Runs one test: its pre-request scripts, the request, the checks, then
+/// its post-response scripts and tests.
 async fn run_case(
     client: &Client,
     case: &TestCase,
     vars: &Vars,
     mut catcher: Option<&mut catcher::Running>,
-) -> Result<Vars, Vec<String>> {
-    let case = case.render(vars).map_err(|e| vec![format!("{e:#}")])?;
+) -> Ran {
+    let mut ran = Ran::default();
+    let mut vars = vars.clone();
+    let mut case = case.clone();
+    if let Err(e) = pre_request(&mut case, &mut vars, &mut ran) {
+        ran.failures.push(format!("{e:#}"));
+        return ran;
+    }
+    if ran.skipped.is_some() {
+        return ran;
+    }
+    let rendered = match case.render(&vars) {
+        Ok(c) => c,
+        Err(e) => {
+            ran.failures.push(format!("{e:#}"));
+            return ran;
+        }
+    };
     // Webhooks that arrived before this request cannot be the one it causes.
     if let Some(c) = catcher.as_deref_mut() {
         while c.requests.try_recv().is_ok() {}
     }
-    let response = execute(client, &case)
-        .await
+    let prepared = match prepare(&rendered) {
+        Ok(p) => p,
+        Err(e) => {
+            ran.failures.push(format!("{e:#}"));
+            return ran;
+        }
+    };
+    let sent = script_request_of(&prepared);
+    let started = Instant::now();
+    let response = match send(client, prepared).await {
+        Ok(r) => r,
         // Could not get a response at all (DNS, refused, timeout...).
-        .map_err(|e| vec![format!("{e:#}")])?;
-    let mut failures = checks(&case, &response);
-    if let Some(webhook) = &case.webhook {
+        Err(e) => {
+            ran.failures.push(format!("{e:#}"));
+            return ran;
+        }
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    ran.failures = checks(&rendered, &response);
+    if let Some(webhook) = &rendered.webhook {
         match catcher {
-            Some(c) => failures.extend(wait_for_webhook(&mut c.requests, webhook).await),
-            None => failures.push("webhook: no catcher is running".to_string()),
+            Some(c) => ran
+                .failures
+                .extend(wait_for_webhook(&mut c.requests, webhook).await),
+            None => ran
+                .failures
+                .push("webhook: no catcher is running".to_string()),
         }
     }
-    if !failures.is_empty() {
-        return Err(failures);
+    post_response(&case, &sent, &response, ms, &mut vars, &mut ran);
+    match save(&rendered, &response) {
+        Ok(saved) => ran.saved = saved,
+        Err(failure) => ran.failures.push(failure),
     }
-    save(&case, &response).map_err(|failure| vec![failure])
+    ran
+}
+
+/// The request as scripts see it before it's sent: placeholders not yet
+/// filled in, as in Bruno.
+fn script_request_of_case(case: &TestCase) -> ScriptRequest {
+    let mut url = case.url.clone();
+    if !case.query.is_empty() {
+        let query: Vec<String> = case.query.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        url.push(if url.contains('?') { '&' } else { '?' });
+        url.push_str(&query.join("&"));
+    }
+    let mut headers: Vec<(String, String)> = case
+        .headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let body = match (&case.body, &case.json) {
+        (Some(text), _) => Some(text.clone()),
+        (None, Some(json)) => {
+            if !headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            {
+                headers.push(("Content-Type".into(), "application/json".into()));
+            }
+            Some(json.to_string())
+        }
+        _ => None,
+    };
+    ScriptRequest {
+        method: case
+            .method()
+            .map(|m| m.to_string())
+            .unwrap_or_else(|_| "GET".into()),
+        url,
+        headers,
+        body,
+    }
+}
+
+/// The request as it went out, for post-response scripts.
+fn script_request_of(prepared: &Prepared) -> ScriptRequest {
+    ScriptRequest {
+        method: prepared.method.to_string(),
+        url: prepared.url.to_string(),
+        headers: header_pairs(&prepared.headers),
+        body: prepared
+            .body
+            .as_deref()
+            .map(|b| String::from_utf8_lossy(b).into_owned()),
+    }
+}
+
+/// Takes a script's variables into `vars` (and `ran.script_vars`).
+fn take_vars(out: &script::Output, vars: &mut Vars, ran: &mut Ran) {
+    for (name, value) in &out.vars {
+        if value.is_null() {
+            vars.remove(name);
+            ran.script_vars.remove(name);
+        } else {
+            vars.insert(name.clone(), value.clone());
+            ran.script_vars.insert(name.clone(), value.clone());
+        }
+    }
+}
+
+/// Runs the pre-request scripts, which may set variables and change the
+/// request before its placeholders are filled in.
+fn pre_request(case: &mut TestCase, vars: &mut Vars, ran: &mut Ran) -> Result<()> {
+    if case.scripts.pre.is_empty() {
+        return Ok(());
+    }
+    let mut request = script_request_of_case(case);
+    let original = request.clone();
+    let scripts = case.scripts.pre.clone();
+    for s in &scripts {
+        let input = script::Input {
+            phase: Phase::PreRequest,
+            name: &case.name,
+            request: &request,
+            response: None,
+            vars,
+            env_name: None,
+        };
+        let out = script::run(s, &input, case.developer)?;
+        take_vars(&out, vars, ran);
+        ran.logs.extend(out.logs.iter().cloned());
+        ran.failures.extend(test_failures(&out));
+        if let Some(changed) = out.request {
+            request = changed;
+        }
+        if out.skip {
+            ran.skipped = Some("a script skipped it".into());
+            return Ok(());
+        }
+    }
+    if request != original {
+        case.set_method(&request.method);
+        if request.url != original.url {
+            case.url = request.url;
+            case.query.clear();
+        }
+        if request.headers != original.headers {
+            case.headers = request.headers.into_iter().collect();
+        }
+        if request.body != original.body {
+            case.body = request.body;
+            case.json = None;
+            case.form.clear();
+        }
+    }
+    Ok(())
+}
+
+/// Runs the post-response scripts and the tests scripts; their `test()`s
+/// that fail, and errors, become failures.
+fn post_response(
+    case: &TestCase,
+    sent: &ScriptRequest,
+    response: &Response,
+    ms: u64,
+    vars: &mut Vars,
+    ran: &mut Ran,
+) {
+    if case.scripts.post.is_empty() && case.scripts.tests.is_empty() {
+        return;
+    }
+    let seen = ScriptResponse {
+        status: response.status,
+        headers: header_pairs(&response.headers),
+        body: response.body.clone(),
+        ms,
+    };
+    let phases = case
+        .scripts
+        .post
+        .iter()
+        .map(|s| (Phase::PostResponse, s))
+        .chain(case.scripts.tests.iter().map(|s| (Phase::Tests, s)));
+    for (phase, s) in phases {
+        let input = script::Input {
+            phase,
+            name: &case.name,
+            request: sent,
+            response: Some(&seen),
+            vars,
+            env_name: None,
+        };
+        match script::run(s, &input, case.developer) {
+            Ok(out) => {
+                take_vars(&out, vars, ran);
+                ran.logs.extend(out.logs.iter().cloned());
+                ran.failures.extend(test_failures(&out));
+            }
+            Err(e) => ran.failures.push(format!("{e:#}")),
+        }
+    }
+}
+
+fn test_failures(out: &script::Output) -> impl Iterator<Item = String> + '_ {
+    out.tests.iter().filter(|t| !t.ok).map(|t| {
+        format!(
+            "test {:?}: {}",
+            t.name,
+            t.error.as_deref().unwrap_or("failed")
+        )
+    })
 }
 
 /// Every check on a response: the `[test.expect]` ones, then Bruno's
@@ -372,11 +617,6 @@ pub struct Prepared {
     pub body: Option<Vec<u8>>,
 }
 
-/// Sends one test's request and collects the response.
-async fn execute(client: &Client, case: &TestCase) -> Result<Response> {
-    send(client, prepare(case)?).await
-}
-
 /// Works out the request a test (with its placeholders filled in) sends:
 /// method, URL with its query, headers, body, signature.
 pub fn prepare(case: &TestCase) -> Result<Prepared> {
@@ -433,6 +673,12 @@ pub fn prepare(case: &TestCase) -> Result<Prepared> {
     })
 }
 
+/// Sends one test's request and collects the response.
+#[cfg(test)]
+async fn execute(client: &Client, case: &TestCase) -> Result<Response> {
+    send(client, prepare(case)?).await
+}
+
 async fn send(client: &Client, prepared: Prepared) -> Result<Response> {
     let mut request = client
         .request(prepared.method, prepared.url)
@@ -474,13 +720,23 @@ pub struct Exchange {
     pub saved: BTreeMap<String, Value>,
     /// Things worth knowing, like a webhook that was not waited for.
     pub notes: Vec<String>,
+    /// What its scripts printed (console.log).
+    pub logs: Vec<String>,
 }
 
 /// Sends one test's request with these variables and checks the response.
 /// Err means there was no response at all (or the test can't be sent).
 pub async fn send_one(client: &Client, case: &TestCase, vars: &Vars) -> Result<Exchange> {
-    let case = case.render(vars)?;
+    let mut ran = Ran::default();
+    let mut vars = vars.clone();
+    let mut scripted = case.clone();
+    pre_request(&mut scripted, &mut vars, &mut ran)?;
+    if let Some(why) = &ran.skipped {
+        anyhow::bail!("not sent: {why}");
+    }
+    let case = scripted.render(&vars)?;
     let prepared = prepare(&case)?;
+    let sent = script_request_of(&prepared);
     let method = prepared.method.to_string();
     let url = prepared.url.to_string();
     let request_headers = header_pairs(&prepared.headers);
@@ -492,14 +748,15 @@ pub async fn send_one(client: &Client, case: &TestCase, vars: &Vars) -> Result<E
     let response = send(client, prepared).await?;
     let ms = started.elapsed().as_millis() as u64;
 
-    let mut failures = checks(&case, &response);
-    let saved = match save(&case, &response) {
-        Ok(saved) => saved.into_iter().collect(),
-        Err(failure) => {
-            failures.push(failure);
-            BTreeMap::new()
-        }
-    };
+    let mut failures = std::mem::take(&mut ran.failures);
+    failures.extend(checks(&case, &response));
+    post_response(&scripted, &sent, &response, ms, &mut vars, &mut ran);
+    failures.append(&mut ran.failures);
+    let mut saved: BTreeMap<String, Value> = ran.script_vars.clone().into_iter().collect();
+    match save(&case, &response) {
+        Ok(more) => saved.extend(more),
+        Err(failure) => failures.push(failure),
+    }
     let mut notes = Vec::new();
     if let Some(webhook) = &case.webhook {
         notes.push(format!(
@@ -524,6 +781,7 @@ pub async fn send_one(client: &Client, case: &TestCase, vars: &Vars) -> Result<E
         failures,
         saved,
         notes,
+        logs: ran.logs,
     })
 }
 
@@ -664,6 +922,72 @@ mod tests {
             out.contains("res.status: expected eq 201, got 200"),
             "{out}"
         );
+    }
+
+    #[tokio::test]
+    async fn scripts_run_around_the_request() {
+        let url = serve_echo().await;
+        // TOML: a pre-request script signs in and changes the request; a
+        // post-response script tests the response and saves a value.
+        let toml = r#"
+[[test]]
+name = "Create"
+method = "POST"
+url = "{{base}}/users"
+json = { name = "ada" }
+script.pre = """
+bru.setVar("token", "t-" + 1);
+req.setHeader("Authorization", "Bearer {{token}}");
+const body = req.getBody(); body.team = "core"; req.setBody(body);
+console.log("creating", body.name);
+"""
+script.post = """
+test("sent the token", () => expect(res.body.auth).to.equal("Bearer t-1"));
+test("sent the team", () => expect(JSON.parse(res.body.body).team).to.equal("core"));
+test("fails", () => expect(res.status).to.equal(201));
+bru.setVar("made", res.body.id);
+"""
+
+[[test]]
+name = "Get"
+url = "{{base}}/users/{{made}}"
+expect.json = { "/path" = "/users/7" }
+"#;
+        let (tally, out) = run(toml, &url).await;
+        assert_eq!((tally.passed, tally.failed), (1, 1), "{out}");
+        assert!(
+            out.contains("test \"fails\": expected 200 to equal 201"),
+            "{out}"
+        );
+        assert!(out.contains("│ creating ada"), "{out}");
+
+        // Bruno: the collection's and folder's scripts run around the
+        // request's own, in Bruno's order.
+        let dir =
+            std::env::temp_dir().join(format!("hermetic-bruno-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = [
+            ("bruno.json", r#"{ "version": "1", "name": "s", "type": "collection" }"#.to_string()),
+            ("collection.bru", "script:pre-request {\n  bru.setVar(\"order\", \"collection\");\n}\n\nscript:post-response {\n  bru.setVar(\"after\", bru.getVar(\"after\") + \",collection\");\n}\n".to_string()),
+            ("environments/local.bru", format!("vars {{\n  host: {url}\n}}\n")),
+            ("users/folder.bru", "meta {\n  name: users\n}\n\nscript:pre-request {\n  bru.setVar(\"order\", bru.getVar(\"order\") + \",folder\");\n}\n".to_string()),
+            ("users/1 Make.bru", "meta {\n  name: Make\n  seq: 1\n}\n\npost {\n  url: {{host}}/make\n  body: json\n}\n\nbody:json {\n  {\"order\": \"{{order}}\"}\n}\n\nscript:pre-request {\n  bru.setVar(\"order\", bru.getVar(\"order\") + \",request\");\n}\n\nscript:post-response {\n  bru.setVar(\"after\", \"request\");\n}\n\nvars:post-response {\n  upper: res.body.method.toLowerCase()\n}\n\ntests {\n  test(\"order\", () => expect(JSON.parse(res.body.body).order).to.equal(\"collection,folder,request\"));\n}\n".to_string()),
+            ("users/2 Check.bru", "meta {\n  name: Check\n  seq: 2\n}\n\nget {\n  url: {{host}}/{{after}}/{{upper}}\n}\n\nassert {\n  res.body.path: eq /request,collection/post\n}\n".to_string()),
+        ];
+        for (path, text) in &files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let file = TestFile::load_any(&dir).unwrap();
+        let overrides = file.overrides(Some("local"), &Vars::new()).unwrap();
+        let mut out = Vec::new();
+        let tally = run_file(&Client::new(), &file, &overrides, &mut out)
+            .await
+            .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((tally.passed, tally.failed), (2, 0), "{out}");
     }
 
     /// Answers with the path it was asked for, plus an id.

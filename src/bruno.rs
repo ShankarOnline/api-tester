@@ -12,7 +12,7 @@
 //!
 //! Loading turns all of it into an ordinary Hermetic [`TestFile`]: the
 //! runner, the CLI and the app don't need to know it came from Bruno.
-//! What Hermetic can't run yet (scripts, some auth modes, multipart bodies)
+//! What Hermetic can't run yet (some auth modes, multipart bodies)
 //! is listed in notes rather than silently skipped.
 //!
 //! The layout and rules follow Bruno (<https://github.com/usebruno/bruno>),
@@ -28,12 +28,9 @@ use serde_json::Value;
 use crate::assert::{Assertion, Expr};
 use crate::bru::{Block, BruFile, Pair};
 use crate::opencollection;
+use crate::script::{Script, Scripts};
 use crate::testfile::{TestCase, TestFile};
 use crate::vars::{PROCESS_ENV, Vars};
-
-/// Ends every note about something that needs scripts, so they can be
-/// counted together.
-const NEEDS_SCRIPTS: &str = "(scripts come in v0.4)";
 
 /// The file that marks a folder as a Bruno collection.
 pub const MARKER: &str = "bruno.json";
@@ -129,27 +126,6 @@ fn load_with(path: &Path, edited: Option<(&Path, &BruFile)>) -> Result<TestFile>
     if tests.is_empty() {
         bail!("no requests found in {}", path.display());
     }
-    // One line for all the requests that use JavaScript, not one each.
-    let scripted: Vec<&str> = tests
-        .iter()
-        .filter(|t| t.notes.iter().any(|n| n.ends_with(NEEDS_SCRIPTS)))
-        .map(|t| t.name.as_str())
-        .collect();
-    if !scripted.is_empty() {
-        let examples = scripted
-            .iter()
-            .take(3)
-            .map(|n| format!("{n:?}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let more = if scripted.len() > 3 { ", …" } else { "" };
-        notes.push(format!(
-            "{} of {} requests use scripts or JavaScript ({examples}{more}): those parts run once \
-             Hermetic has scripts; the rest of each request runs now {NEEDS_SCRIPTS}",
-            scripted.len(),
-            tests.len()
-        ));
-    }
     let mut file = TestFile::from_parts(vars, env, tests)?;
     file.notes = notes;
     file.bruno = true;
@@ -166,6 +142,10 @@ struct Scope {
     auth: Option<Auth>,
     /// Folder variables (the collection's are the file's own).
     vars: Vars,
+    /// Scripts from the collection and folders, in the order they run
+    /// around a request's own: pre from the outside in, post and tests from
+    /// the inside out (Bruno's "sandwich").
+    scripts: Scripts,
 }
 
 impl Scope {
@@ -184,7 +164,22 @@ impl Scope {
                 .vars
                 .extend(typed_vars(file.block("vars:pre-request")));
         }
-        note_scripts(file, what, notes);
+        let _ = notes;
+        let text = |name: &str| {
+            file.block(name)
+                .and_then(Block::text)
+                .filter(|t| !t.trim().is_empty())
+                .map(str::to_string)
+        };
+        if let Some(code) = text("script:pre-request") {
+            scope.scripts.pre.push(Script::new(code, what));
+        }
+        if let Some(code) = text("script:post-response") {
+            scope.scripts.post.insert(0, Script::new(code, what));
+        }
+        if let Some(code) = text("tests") {
+            scope.scripts.tests.insert(0, Script::new(code, what));
+        }
         scope
     }
 }
@@ -577,28 +572,6 @@ impl Auth {
     }
 }
 
-/// Notes for scripts and tests, which run once Hermetic has scripts.
-fn note_scripts(file: &BruFile, what: &str, notes: &mut Vec<String>) {
-    let has = |name: &str| {
-        file.block(name)
-            .and_then(Block::text)
-            .is_some_and(|t| !t.trim().is_empty())
-    };
-    let mut parts = Vec::new();
-    if has("script:pre-request") || has("script:post-response") {
-        parts.push("scripts");
-    }
-    if has("tests") {
-        parts.push("JavaScript tests");
-    }
-    if !parts.is_empty() {
-        notes.push(format!(
-            "{what}: {} not run yet {NEEDS_SCRIPTS}",
-            parts.join(" and ")
-        ));
-    }
-}
-
 /// One `.bru` request as a Hermetic test. None for kinds Hermetic doesn't
 /// send yet (gRPC, WebSocket), which get a note instead.
 fn request(
@@ -740,17 +713,41 @@ fn request(
     // Variables: the folders', then the request's own.
     case.vars = scope.vars.clone();
     case.vars.extend(typed_vars(file.block("vars:pre-request")));
+    // Post-response variables Hermetic reads itself, or JavaScript
+    // expressions run as a script (before the request's own).
+    let mut js_vars = String::new();
     for pair in enabled(file.block("vars:post-response")) {
         match Expr::parse(&pair.value.text()) {
             Some(expr) => {
                 case.save_from.insert(pair.key.clone(), expr);
             }
-            None => own_notes.push(format!(
-                "post-response variable {} = {} is JavaScript, not run yet {NEEDS_SCRIPTS}",
-                pair.key,
+            None => js_vars.push_str(&format!(
+                "bru.setVar({}, ({}));\n",
+                Value::from(pair.key.as_str()),
                 pair.value.text()
             )),
         }
+    }
+    let text = |name: &str| {
+        file.block(name)
+            .and_then(Block::text)
+            .filter(|t| !t.trim().is_empty())
+            .map(str::to_string)
+    };
+    case.scripts = scope.scripts.clone();
+    if let Some(code) = text("script:pre-request") {
+        case.scripts.pre.push(Script::new(code, ""));
+    }
+    if let Some(code) = text("script:post-response") {
+        case.scripts.post.insert(0, Script::new(code, ""));
+    }
+    if !js_vars.is_empty() {
+        case.scripts
+            .post
+            .insert(0, Script::new(js_vars, "its post-response variables"));
+    }
+    if let Some(code) = text("tests") {
+        case.scripts.tests.insert(0, Script::new(code, ""));
     }
     for pair in enabled(file.block("assert")) {
         match Assertion::parse(&pair.key, &pair.value.text()) {
@@ -758,13 +755,8 @@ fn request(
             Err(why) => own_notes.push(format!("not checked: {why}")),
         }
     }
-    note_scripts(file, "", &mut own_notes);
     for note in own_notes {
-        let note = note.trim_start_matches(": ").to_string();
-        // Script notes are counted together in `load`.
-        if !note.ends_with(NEEDS_SCRIPTS) {
-            notes.push(format!("{name}: {note}"));
-        }
+        notes.push(format!("{name}: {note}"));
         case.notes.push(note);
     }
     Ok(Some(case))
@@ -929,19 +921,14 @@ mod tests {
         assert_eq!(create.vars["path"], "users");
         assert_eq!(create.save_from["user_id"], Expr::Body(vec!["id".into()]));
         assert_eq!(create.asserts.len(), 2);
-        assert!(
-            create
-                .notes
-                .iter()
-                .any(|n| n.contains("res.body.items.map")),
-            "{:?}",
-            create.notes
+        // JavaScript runs as scripts: the post-response variable that
+        // isn't a plain path, then the request's tests.
+        assert_eq!(
+            create.scripts.post[0].code,
+            "bru.setVar(\"odd\", (res.body.items.map(x => x)));\n"
         );
-        assert!(
-            create.notes.iter().any(|n| n.contains("JavaScript tests")),
-            "{:?}",
-            create.notes
-        );
+        assert_eq!(create.scripts.tests[0].code, "test(\"x\", () => {});");
+        assert!(create.notes.is_empty(), "{:?}", create.notes);
 
         let get = &file.tests[2];
         assert_eq!(get.url, "{{host}}/users/{{user_id}}?fields=name");

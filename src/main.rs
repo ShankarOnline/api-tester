@@ -98,6 +98,13 @@ struct TestArgs {
     /// Give up on each request after this many seconds.
     #[arg(long, default_value_t = 30)]
     timeout: u64,
+
+    /// Developer Mode: let scripts run external commands (a script whose
+    /// first line is #!, like #!python3). Scripts otherwise run sandboxed,
+    /// with no files, network or processes. Use it only for collections you
+    /// trust.
+    #[arg(long)]
+    dev: bool,
 }
 
 #[derive(Args)]
@@ -133,6 +140,7 @@ async fn main() -> Result<ExitCode> {
             args.env.as_deref(),
             &args.vars.into_iter().collect(),
             Duration::from_secs(args.timeout),
+            args.dev,
         )
         .await
         .map(|all_passed| {
