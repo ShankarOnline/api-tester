@@ -837,6 +837,7 @@ mod tests {
             headers: HeaderMap::new(),
             body: None,
             websocket: None,
+            grpc: None,
         }
     }
 

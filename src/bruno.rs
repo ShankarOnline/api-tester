@@ -585,8 +585,33 @@ impl Auth {
     }
 }
 
-/// One `.bru` request as a Hermetic test. None for kinds Hermetic doesn't
-/// send yet (gRPC, WebSocket), which get a note instead.
+/// The folders a Bruno collection's `.proto` files import from: the
+/// collection's own, and the ones `bruno.json` lists (under `protobuf`,
+/// `importPaths`) that are switched on.
+fn proto_paths(root: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![root.to_path_buf()];
+    let listed = std::fs::read_to_string(root.join(MARKER))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let listed = listed
+        .as_ref()
+        .and_then(|json| json.pointer("/protobuf/importPaths"))
+        .and_then(Value::as_array);
+    for item in listed.into_iter().flatten() {
+        let enabled = item.get("enabled").and_then(Value::as_bool) != Some(false);
+        if let Some(path) = item.get("path").and_then(Value::as_str).filter(|_| enabled) {
+            let path = root.join(path);
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
+/// One `.bru` request as a Hermetic test. None for a request that can't
+/// be sent (a kind Hermetic doesn't know, a gRPC request with no method),
+/// which gets a note instead.
 fn request(
     path: &Path,
     file: &BruFile,
@@ -613,8 +638,23 @@ fn request(
     // A WebSocket request: a `ws` block, and its messages in `body:ws`
     // blocks.
     let is_ws = matches!(kind.as_str(), "ws" | "ws-request" | "websocket");
+    // A gRPC request: a `grpc` block, its metadata (headers) in
+    // `metadata`, and its messages in `body:grpc` blocks.
+    let is_grpc = matches!(kind.as_str(), "grpc" | "grpc-request");
+    let grpc_method = file
+        .block("grpc")
+        .and_then(|b| b.get("method"))
+        .filter(|m| !m.trim().is_empty());
+    if is_grpc && file.block("grpc").is_some() && grpc_method.is_none() {
+        notes.push(format!(
+            "{name}: this gRPC request names no method to call; skipped"
+        ));
+        return Ok(None);
+    }
     let http = if is_ws {
         file.block("ws")
+    } else if is_grpc {
+        file.block("grpc")
     } else {
         file.blocks
             .iter()
@@ -632,6 +672,8 @@ fn request(
     };
     let method = if is_ws {
         "GET".to_string()
+    } else if is_grpc {
+        "POST".to_string()
     } else if http.name == "http" {
         http.get("method").unwrap_or_else(|| "GET".into())
     } else {
@@ -650,6 +692,11 @@ fn request(
     let mut headers = scope.headers.clone();
     for pair in enabled(file.block("headers")) {
         set_header(&mut headers, &pair.key, &pair.value.text());
+    }
+    if is_grpc {
+        for pair in enabled(file.block("metadata")) {
+            set_header(&mut headers, &pair.key, &pair.value.text());
+        }
     }
 
     // Auth: the request's mode, or the folder's (and so on up) if it
@@ -714,6 +761,42 @@ fn request(
             case.receive = Some(receive.unwrap_or(messages.len().max(1)));
             case.wait_ms = wait_ms;
             case.send = messages;
+        }
+        _ if is_grpc => {
+            case.grpc = grpc_method.clone();
+            case.send = file
+                .blocks
+                .iter()
+                .filter(|b| b.name == "body:grpc")
+                .filter_map(|b| b.get("content"))
+                .filter(|content| !content.trim().is_empty())
+                .map(Value::from)
+                .collect();
+            case.receive = receive;
+            case.wait_ms = wait_ms;
+            // The .proto file is written from the collection's folder.
+            // With none, the server is asked (reflection).
+            let dir = path.parent().unwrap_or(Path::new(""));
+            let root = find_root(path).unwrap_or_else(|| dir.to_path_buf());
+            if let Some(proto) = http.get("protoPath").filter(|p| !p.trim().is_empty()) {
+                let proto = proto.trim();
+                let from_root = root.join(proto);
+                case.proto_file = Some(if !from_root.is_file() && dir.join(proto).is_file() {
+                    dir.join(proto)
+                } else {
+                    from_root
+                });
+            }
+            case.proto_paths = proto_paths(&root);
+            if file
+                .blocks
+                .iter()
+                .any(|b| b.name.starts_with("script:grpc:"))
+            {
+                own_notes.push(
+                    "its gRPC scripts (before-call-start and the like) are not run".to_string(),
+                );
+            }
         }
         "none" => {}
         "json" => {
@@ -1045,10 +1128,54 @@ mod tests {
         assert!(
             file.notes
                 .iter()
-                .any(|n| n.contains("grpc requests are not sent yet")),
+                .any(|n| n.contains("Stream: this gRPC request names no method to call")),
             "{:?}",
             file.notes
         );
+    }
+
+    #[test]
+    fn loads_a_grpc_request() {
+        let dir = collection(
+            "grpc",
+            &[
+                (
+                    "bruno.json",
+                    r#"{"name": "g", "protobuf": {"importPaths": [{"path": "./shared", "enabled": true}, {"path": "./off", "enabled": false}]}}"#,
+                ),
+                (
+                    "Hello.bru",
+                    "meta {\n  name: Hello\n  type: grpc\n  seq: 10\n}\n\ngrpc {\n  url: {{grpc_host}}\n  method: /hello.Greeter/LotsOfGreetings\n  body: grpc\n  auth: inherit\n  methodType: client-streaming\n  protoPath: protos/hello.proto\n}\n\nmetadata {\n  x-token: t0k\n  ~x-off: 1\n}\n\nbody:grpc {\n  name: message 1\n  content: '''\n    {\n      \"name\": \"Ada\"\n    }\n  '''\n}\n\nbody:grpc {\n  name: message 2\n  content: '''\n    {\"name\": \"Grace\"}\n  '''\n}\n\nscript:grpc:after-call-end {\n  console.log(1);\n}\n",
+                ),
+            ],
+        );
+        let file = load(&dir.0).unwrap();
+        // A gRPC request: method, metadata, messages, .proto file.
+        let hello = file
+            .tests
+            .iter()
+            .find(|t| t.name.ends_with("Hello"))
+            .unwrap();
+        assert_eq!(
+            hello.grpc.as_deref(),
+            Some("/hello.Greeter/LotsOfGreetings")
+        );
+        assert_eq!(hello.url, "{{grpc_host}}");
+        assert_eq!(hello.headers["x-token"], "t0k");
+        assert!(!hello.headers.contains_key("x-off"));
+        assert_eq!(
+            hello.send,
+            [
+                Value::from("{\n  \"name\": \"Ada\"\n}"),
+                Value::from("{\"name\": \"Grace\"}")
+            ]
+        );
+        assert_eq!(
+            hello.proto_file.as_deref(),
+            Some(dir.0.join("protos/hello.proto").as_path())
+        );
+        assert_eq!(hello.proto_paths, [dir.0.clone(), dir.0.join("shared")]);
+        assert!(hello.notes[0].contains("gRPC scripts"), "{:?}", hello.notes);
     }
 
     #[test]

@@ -137,6 +137,13 @@ and a GraphQL request fails on `errors` in every format. Checks and
 saved values take a JSON Pointer (`/items/0/id`) or a JSONPath
 (`$.items[?(@.sku == 'tea')].price`).
 
+**gRPC** is a key too: `grpc = "helloworld.Greeter/SayHello"` calls that
+method at a `grpc://` URL, with `json` as the message and the answer
+checked as JSON. The messages are described by the service's `.proto`
+file, or by the server itself when it has reflection on. Streams work,
+and so do Bruno's gRPC requests and `GRPC` requests in `.http` files.
+See [docs/grpc.md](docs/grpc.md).
+
 **Bruno collections** run as they are, with no import, in `.bru` or
 OpenCollection YAML: `hermetic test my-api --env Local` runs the collection
 in `my-api` (environments, inherited headers, auth and variables, and its

@@ -311,7 +311,13 @@ pub fn inherit(file: &mut TestFile, path: &Path) -> Result<()> {
         env.entry(name).or_default().extend(vars);
     }
     file.env = env;
+    let root = find_root(dir);
     for test in &mut file.tests {
+        // A .proto file's imports are looked for from the collection's
+        // folder too.
+        if let Some(root) = root.as_ref().filter(|_| test.grpc.is_some()) {
+            test.proto_paths.push(root.clone());
+        }
         // A test with its own auth (or Authorization header) keeps it.
         let has_auth = test.basic_auth.is_some()
             || test.auth.is_some()

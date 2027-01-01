@@ -39,6 +39,7 @@ const PAGES: &[Source] = &[
     page!("docs/test-files.md", "Writing tests"),
     page!("docs/bruno.md", "Bruno collections"),
     page!("docs/http.md", ".http files"),
+    page!("docs/grpc.md", "gRPC"),
     page!("docs/scripts.md", "Scripts"),
     page!("docs/auth.md", "Auth"),
     page!("docs/secrets.md", "Keeping secrets out of git"),

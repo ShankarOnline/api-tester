@@ -54,6 +54,7 @@ requests as `.yml` files there.
 | Bodies: JSON, text, XML, SPARQL, form URL-encoded, GraphQL (with variables) | Sent, with the right `Content-Type` |
 | GraphQL requests | A response with `errors` fails; with a `ws://` URL, a subscription (see [below](#graphql-and-websocket)) |
 | WebSocket requests (`type: ws`, or `type: websocket` in YAML) | Connected, their messages sent, the answers checked (see [below](#graphql-and-websocket)) |
+| gRPC requests (`type: grpc`) | Called with their messages, by the `.proto` file or by asking the server; the answer checked as JSON (see [grpc.md](grpc.md#in-bruno-collections)) |
 | Variables: collection, folder and request `vars:pre-request`, with `@number`, `@boolean` and `@object` types | Yes, the request's over the folder's over the collection's |
 | Environments in `environments/*.bru` or `environments/*.yml` | `--env NAME`, or the picker in the app |
 | `{{process.env.NAME}}`, and a `.env` file next to `bruno.json` | Read from the `.env` file, then the real environment |
@@ -155,7 +156,9 @@ request kinds below that it can't run yet, and runs everything else:
   EdgeGrid. Basic, Bearer, API key, Digest, OAuth 2 (client credentials
   and password) and AWS Signature v4 are sent: see [auth.md](auth.md).
 - **Bodies**: multipart forms and files.
-- **gRPC requests** are skipped.
+- **gRPC**: Bruno's own gRPC scripts (`script:grpc:...`) are not run, and
+  a conversation (each message sent after the last answer) can't be
+  held. The rest runs: see [grpc.md](grpc.md#in-bruno-collections).
 - Secret environment variables (`vars:secret`) live in the Bruno app, not
   in files: give them with `--var name=value`, or use
   `{{process.env.NAME}}` and a `.env` file that git ignores.

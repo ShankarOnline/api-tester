@@ -165,6 +165,10 @@ impl Contract {
         let Ok(url) = Url::parse(&seen.url) else {
             return Vec::new();
         };
+        // A gRPC call is described by its .proto file, not by OpenAPI.
+        if crate::grpc::is_grpc(&seen.url) {
+            return Vec::new();
+        }
         let request_path = url.path();
         let method = seen.method.to_ascii_lowercase();
         let Some(path) = self.path_for(request_path) else {

@@ -196,9 +196,23 @@ pub struct TestCase {
     pub graphql: Option<String>,
     /// The variables for `graphql`.
     pub variables: Option<Value>,
+    /// For a gRPC test: the method to call, like
+    /// `helloworld.Greeter/SayHello`. The URL is the server's address
+    /// (`grpc://localhost:50051`, or `grpcs://` for TLS); the message is
+    /// `json`, or `send` for a method that takes a stream.
+    pub grpc: Option<String>,
+    /// For a gRPC test: the service's `.proto` file, relative to the
+    /// test file. Left out, the server is asked (reflection).
+    proto: Option<PathBuf>,
+    /// The `.proto` file `proto` names, and the folders its imports are
+    /// looked for in.
+    #[serde(skip)]
+    pub proto_file: Option<PathBuf>,
+    #[serde(skip)]
+    pub proto_paths: Vec<PathBuf>,
     /// For a WebSocket test (a `ws://` or `wss://` URL): the messages to
     /// send once connected, in order. Text is sent as it is; a table or
-    /// list as JSON.
+    /// list as JSON. For a gRPC test: the messages of a stream.
     #[serde(default)]
     pub send: Vec<Value>,
     /// For a WebSocket test: how many messages to wait for (1 if left
@@ -380,6 +394,12 @@ impl TestFile {
                 case.scripts.post.push(Script::new(post, ""));
             }
             case.is_graphql = case.graphql.is_some();
+            if let Some(proto) = &case.proto {
+                case.proto_file = Some(dir.join(proto));
+            }
+            if case.grpc.is_some() {
+                case.proto_paths.push(dir.to_path_buf());
+            }
             case.load_replay(dir)
                 .and_then(|()| case.read_auth())
                 .and_then(|()| case.validate())
@@ -551,6 +571,10 @@ impl TestCase {
             json: None,
             graphql: None,
             variables: None,
+            grpc: None,
+            proto: None,
+            proto_file: None,
+            proto_paths: Vec::new(),
             send: Vec::new(),
             receive: None,
             wait_ms: None,
@@ -645,6 +669,16 @@ impl TestCase {
                 "`send` is for a WebSocket test: leave out `body`, `json`, `graphql` and `replay`"
             );
         }
+        match &self.grpc {
+            Some(_) if self.graphql.is_some() || self.replay.is_some() => {
+                bail!("`grpc` calls a method: leave out `graphql` and `replay`")
+            }
+            Some(method) if !method.contains("{{") => {
+                crate::grpc::split_method(method)?;
+            }
+            None if self.proto.is_some() => bail!("`proto` goes with `grpc`, which isn't set"),
+            _ => {}
+        }
         match &self.variables {
             Some(_) if self.graphql.is_none() => {
                 bail!("`variables` goes with `graphql`, which isn't set")
@@ -689,6 +723,9 @@ impl TestCase {
         }
         if let Some(query) = &mut self.graphql {
             f(Text(query))?;
+        }
+        if let Some(method) = &mut self.grpc {
+            f(Text(method))?;
         }
         if let Some(variables) = &mut self.variables {
             f(Json(variables))?;
@@ -1063,6 +1100,38 @@ mod tests {
             let text = format!("[[test]]\nname = \"a\"\nurl = \"http://x\"\n{bad}");
             let err = format!("{:#}", TestFile::parse(&text).unwrap_err());
             assert!(err.contains(why), "{err}");
+        }
+    }
+
+    #[test]
+    fn grpc_keys() {
+        let parse = |keys: &str| {
+            TestFile::parse_in(
+                &format!("[[test]]\nname = \"a\"\nurl = \"grpc://localhost:50051\"\n{keys}\n"),
+                Path::new("/somewhere"),
+            )
+        };
+        let file =
+            parse("grpc = \"hello.Greeter/SayHello\"\nproto = \"protos/hello.proto\"").unwrap();
+        let test = &file.tests[0];
+        assert_eq!(test.grpc.as_deref(), Some("hello.Greeter/SayHello"));
+        assert_eq!(
+            test.proto_file.as_deref(),
+            Some(Path::new("/somewhere/protos/hello.proto"))
+        );
+        assert_eq!(test.proto_paths, [PathBuf::from("/somewhere")]);
+        // The method may be a placeholder; checked when it's filled in.
+        assert!(parse("grpc = \"{{method}}\"").is_ok());
+        for (keys, why) in [
+            ("grpc = \"SayHello\"", "isn't a method"),
+            ("proto = \"hello.proto\"", "`proto` goes with `grpc`"),
+            (
+                "grpc = \"a.B/C\"\ngraphql = \"{ me }\"",
+                "leave out `graphql`",
+            ),
+        ] {
+            let err = format!("{:#}", parse(keys).unwrap_err());
+            assert!(err.contains(why), "{keys}: {err}");
         }
     }
 

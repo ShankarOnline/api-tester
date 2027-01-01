@@ -452,6 +452,7 @@ mod tests {
             headers,
             body: Some(br#"{"name":"O'Brien"}"#.to_vec()),
             websocket: None,
+            grpc: None,
         };
         let command = to_curl(&prepared);
         let back = parse(&command).unwrap();

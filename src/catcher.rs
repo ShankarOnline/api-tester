@@ -230,10 +230,17 @@ mod tests {
         let addr = c.addr;
         reqwest::get(&base).await.unwrap();
         drop(c);
-        tokio::task::yield_now().await;
-        // The same port can be taken again once the old server is gone.
-        let again = start(addr, StatusCode::OK).await.unwrap();
-        assert_eq!(again.addr, addr);
+        // The same port can be taken again once the old server is gone,
+        // which is a moment after the drop.
+        let mut again = start(addr, StatusCode::OK).await;
+        for _ in 0..50 {
+            if again.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            again = start(addr, StatusCode::OK).await;
+        }
+        assert_eq!(again.unwrap().addr, addr);
     }
 
     #[tokio::test]

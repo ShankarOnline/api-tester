@@ -789,12 +789,39 @@ fn graphql_errors(case: &TestCase, response: &Response) -> Option<String> {
     })
 }
 
+/// A gRPC call that ended with a status other than OK fails its test,
+/// unless the test looks at the `grpc-status` header itself (a test of
+/// a failure).
+fn grpc_failure(case: &TestCase, response: &Response) -> Option<String> {
+    case.grpc.as_ref()?;
+    let why = crate::grpc::failure(&response.headers)?;
+    const STATUS: &str = "grpc-status";
+    let checked = case
+        .expect
+        .headers
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case(STATUS))
+        || case
+            .asserts
+            .iter()
+            .any(|a| a.lhs.to_ascii_lowercase().contains(STATUS))
+        || case
+            .scripts
+            .post
+            .iter()
+            .chain(&case.scripts.tests)
+            .filter(|script| script.origin.is_empty())
+            .any(|script| script.code.contains(STATUS));
+    (!checked).then(|| format!("grpc: the call failed: {why}"))
+}
+
 /// Every check on a response: the `[test.expect]` ones, then Bruno's
 /// assertions.
 fn checks(case: &TestCase, response: &Response) -> Vec<String> {
     let mut failures = check(&case.expect, response);
     failures.extend(case.asserts.iter().filter_map(|a| a.check(response).err()));
     failures.extend(graphql_errors(case, response));
+    failures.extend(grpc_failure(case, response));
     failures
 }
 
@@ -918,12 +945,18 @@ pub struct Prepared {
     /// For a WebSocket test: what to do once connected. `body` is then
     /// the messages to send as a JSON list, for reports and cassettes.
     pub websocket: Option<crate::websocket::Plan>,
+    /// For a gRPC test: the call to make. `url` then ends with the
+    /// method, and `body` is the message (or a JSON list of them).
+    pub grpc: Option<crate::grpc::Plan>,
 }
 
 /// Works out the request a test (with its placeholders filled in) sends:
 /// method, URL with its query, headers, body, signature.
 pub fn prepare(case: &TestCase) -> Result<Prepared> {
-    let mut url = Url::parse(&case.url).with_context(|| format!("bad URL {:?}", case.url))?;
+    let mut url = match &case.grpc {
+        Some(method) => crate::grpc::call_url(&case.url, method)?,
+        None => Url::parse(&case.url).with_context(|| format!("bad URL {:?}", case.url))?,
+    };
     if !case.query.is_empty() {
         url.query_pairs_mut().extend_pairs(&case.query);
     }
@@ -981,23 +1014,52 @@ pub fn prepare(case: &TestCase) -> Result<Prepared> {
             .is_graphql
             .then(|| String::from_utf8_lossy(body.as_deref().unwrap_or_default()).into_owned()),
     });
+    // A gRPC call: its messages are `send`, or the body as one message.
+    let grpc = case.grpc.as_ref().map(|method| {
+        let messages = match &body {
+            _ if !case.send.is_empty() => case
+                .send
+                .iter()
+                .map(crate::websocket::message_text)
+                .collect(),
+            Some(body) => vec![String::from_utf8_lossy(body).into_owned()],
+            None => vec!["{}".to_string()],
+        };
+        crate::grpc::Plan {
+            method: method.clone(),
+            proto: case.proto_file.clone(),
+            includes: case.proto_paths.clone(),
+            messages,
+            receive: case.receive,
+            wait: Duration::from_millis(case.wait_ms.unwrap_or(30_000)),
+        }
+    });
     let body = match &websocket {
+        _ if grpc.is_some() => match &grpc {
+            Some(plan) if plan.messages.len() > 1 => Some(serde_json::to_vec(&plan.messages)?),
+            Some(plan) => plan.messages.first().map(|m| m.clone().into_bytes()),
+            None => body,
+        },
         Some(plan) if body.is_some() || plan.send.is_empty() => body,
         Some(plan) => Some(serde_json::to_vec(&plan.send)?),
         None if !case.send.is_empty() || case.receive.is_some() || case.wait_ms.is_some() => {
             anyhow::bail!(
-                "`send`, `receive` and `wait_ms` are for a WebSocket test: the URL must start ws:// or wss://, not {}://",
+                "`send`, `receive` and `wait_ms` are for a WebSocket or gRPC test: the URL must start ws:// or wss:// (or the test have `grpc`), not {}://",
                 url.scheme()
             )
         }
         None => body,
     };
     Ok(Prepared {
-        method: case.method()?,
+        method: match grpc {
+            Some(_) => Method::POST,
+            None => case.method()?,
+        },
         url,
         headers,
         body,
-        websocket,
+        websocket: websocket.filter(|_| grpc.is_none()),
+        grpc,
     })
 }
 
@@ -1057,6 +1119,9 @@ async fn send(client: &Client, prepared: Prepared) -> Result<Response> {
 }
 
 async fn send_direct(client: &Client, prepared: Prepared) -> Result<Response> {
+    if let Some(plan) = &prepared.grpc {
+        return crate::grpc::call(&prepared.url, &prepared.headers, plan).await;
+    }
     if let Some(plan) = &prepared.websocket {
         return crate::websocket::exchange(&prepared.url, &prepared.headers, plan).await;
     }
@@ -2097,6 +2162,178 @@ expect.status = 200
         assert_eq!((tally.passed, tally.failed), (3, 1), "{out}");
         assert!(
             out.contains("✗ Errors") && out.contains("graphql: the response has an error"),
+            "{out}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn grpc_in_every_format() {
+        let vars: Vars = [(
+            "grpc".to_string(),
+            Value::from(crate::grpc::tests::serve().await),
+        )]
+        .into_iter()
+        .collect();
+        let root = std::env::temp_dir().join(format!("hermetic-grpc-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        async fn run_at(path: &std::path::Path, vars: &Vars) -> (Tally, String, Vec<String>) {
+            let file = TestFile::load_any(path).unwrap();
+            let mut out = Vec::new();
+            let tally = run_file(&Client::new(), &file, vars, &mut out)
+                .await
+                .unwrap();
+            (tally, String::from_utf8(out).unwrap(), file.notes)
+        }
+        for dir in ["toml", "bru", "yml", "http"] {
+            write(
+                &format!("{dir}/protos/hello.proto"),
+                crate::grpc::tests::PROTO,
+            );
+            write(
+                &format!("{dir}/protos/names.proto"),
+                crate::grpc::tests::NAMES,
+            );
+        }
+
+        // A .toml file: one message, streams both ways, asking the server
+        // what the service is, and a call that fails.
+        write(
+            "toml/grpc.toml",
+            r#"
+            [[test]]
+            name = "hello"
+            url = "{{grpc}}"
+            grpc = "hello.Greeter/SayHello"
+            proto = "protos/hello.proto"
+            headers = { x-token = "t0k" }
+            json = { name = "Ada", title = "DR" }
+            expect.status = 200
+            expect.json = { "/message" = "Hello Dr Ada", "/seenToken" = "t0k", "/count" = 0 }
+            save = { greeting = "/message" }
+
+            [[test]]
+            name = "the server streams"
+            url = "{{grpc}}"
+            grpc = "hello.Greeter/LotsOfReplies"
+            proto = "protos/hello.proto"
+            json = { name = "{{greeting}}", times = 3 }
+            expect.json = { "/0/message" = "Hello Hello Dr Ada", "/2/count" = 3 }
+
+            [[test]]
+            name = "the first two"
+            url = "{{grpc}}"
+            grpc = "hello.Greeter/LotsOfReplies"
+            proto = "protos/hello.proto"
+            json = { name = "Ada", times = 3 }
+            receive = 2
+            expect.json = { "/1/count" = 2 }
+            expect.body_contains = "Hello Ada"
+
+            [[test]]
+            name = "the client streams"
+            url = "{{grpc}}"
+            grpc = "hello.Greeter/LotsOfGreetings"
+            proto = "protos/hello.proto"
+            send = [{ name = "Ada" }, { name = "Grace" }]
+            expect.json = { "/message" = "Hello Ada and Grace", "/count" = 2 }
+
+            [[test]]
+            name = "no proto file"
+            url = "{{grpc}}"
+            grpc = "/hello.Greeter/SayHello"
+            json = { name = "Ada" }
+            expect.json = { "/message" = "Hello Ada" }
+
+            [[test]]
+            name = "a failed call"
+            url = "{{grpc}}"
+            grpc = "hello.Greeter/SayHello"
+            proto = "protos/hello.proto"
+            json = { name = "nobody" }
+
+            [[test]]
+            name = "a failed call, meant"
+            url = "{{grpc}}"
+            grpc = "hello.Greeter/SayHello"
+            proto = "protos/hello.proto"
+            json = { name = "nobody" }
+            expect.headers = { grpc-status = "5" }
+
+            [[test]]
+            name = "a wrong message"
+            url = "{{grpc}}"
+            grpc = "hello.Greeter/SayHello"
+            proto = "protos/hello.proto"
+            json = { nme = "Ada" }
+            "#,
+        );
+        let (tally, out, notes) = run_at(&root.join("toml/grpc.toml"), &vars).await;
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!((tally.passed, tally.failed), (6, 2), "{out}");
+        assert!(
+            out.contains("grpc: the call failed: NOT_FOUND (5): no such person: nobody"),
+            "{out}"
+        );
+        assert!(
+            out.contains("message 1 doesn't fit hello.HelloRequest"),
+            "{out}"
+        );
+
+        // Bruno: metadata, two messages, the .proto file from the
+        // collection's folder; and one that asks the server.
+        write(
+            "bru/bruno.json",
+            r#"{ "version": "1", "name": "g", "type": "collection" }"#,
+        );
+        write(
+            "bru/calls/1 Greetings.bru",
+            "meta {\n  name: Greetings\n  type: grpc\n  seq: 1\n}\n\ngrpc {\n  url: {{grpc}}\n  method: /hello.Greeter/LotsOfGreetings\n  body: grpc\n  auth: none\n  methodType: client-streaming\n  protoPath: protos/hello.proto\n}\n\nmetadata {\n  x-token: {{token}}\n}\n\nbody:grpc {\n  name: message 1\n  content: '''\n    {\n      \"name\": \"{{who}}\"\n    }\n  '''\n}\n\nbody:grpc {\n  name: message 2\n  content: '''\n    {\"name\": \"Grace\"}\n  '''\n}\n\nvars:pre-request {\n  who: Ada\n  token: t0k\n}\n\nvars:post-response {\n  said: res.body.message\n}\n\nassert {\n  res.status: eq 200\n  res.body.message: eq Hello Ada and Grace\n  res.body.seenToken: eq t0k\n}\n\ntests {\n  test(\"two were greeted\", function () {\n    expect(res.getBody().count).to.equal(2);\n  });\n}\n",
+        );
+        write(
+            "bru/calls/2 Asked.bru",
+            "meta {\n  name: Asked\n  type: grpc\n  seq: 2\n}\n\ngrpc {\n  url: {{grpc}}\n  method: hello.Greeter/SayHello\n  body: grpc\n  auth: none\n}\n\nbody:grpc {\n  name: message 1\n  content: '''\n    {\"name\": \"{{said}}\"}\n  '''\n}\n\nassert {\n  res.body.message: eq Hello Hello Ada and Grace\n}\n",
+        );
+        write(
+            "bru/calls/3 Nobody.bru",
+            "meta {\n  name: Nobody\n  type: grpc\n  seq: 3\n}\n\ngrpc {\n  url: {{grpc}}\n  method: hello.Greeter/SayHello\n  body: grpc\n  auth: none\n}\n\nbody:grpc {\n  name: message 1\n  content: '''\n    {\"name\": \"nobody\"}\n  '''\n}\n",
+        );
+        let (tally, out, notes) = run_at(&root.join("bru"), &vars).await;
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!((tally.passed, tally.failed), (2, 1), "{out}");
+        assert!(
+            out.contains("✗ calls / Nobody") && out.contains("NOT_FOUND (5)"),
+            "{out}"
+        );
+
+        // OpenCollection YAML.
+        write(
+            "yml/opencollection.yml",
+            "opencollection: 1.0.0\ninfo:\n  name: g\n",
+        );
+        write(
+            "yml/Replies.yml",
+            "info:\n  name: Replies\n  type: grpc\n  seq: 1\n\ngrpc:\n  url: \"{{grpc}}\"\n  method: /hello.Greeter/LotsOfReplies\n  methodType: server-streaming\n  protoFilePath: protos/hello.proto\n  metadata:\n    - name: x-token\n      value: t0k\n  message:\n    - title: message 1\n      message: |-\n        {\n          \"name\": \"Ada\",\n          \"times\": 2\n        }\n\nruntime:\n  assertions:\n    - expression: res.body[1].count\n      operator: eq\n      value: \"2\"\n    - expression: res.body[0].seenToken\n      operator: eq\n      value: t0k\n",
+        );
+        let (tally, out, notes) = run_at(&root.join("yml"), &vars).await;
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!((tally.passed, tally.failed), (1, 0), "{out}");
+
+        // A .http file: JetBrains' GRPC requests.
+        write(
+            "http/grpc.http",
+            "# @proto protos/hello.proto\n# @assert res.body.message eq Hello Ada\n# @assert res.body.seenToken eq t0k\nGRPC {{grpc}}/hello.Greeter/SayHello\nx-token: t0k\n\n{\n  \"name\": \"Ada\"\n}\n\n### Many\n# @assert res.body.count eq 2\nGRPC {{grpc}}/hello.Greeter/LotsOfGreetings\n\n{\"name\": \"Ada\"}\n===\n{\"name\": \"Grace\"}\n\n### Nobody\nGRPC {{grpc}}/hello.Greeter/SayHello\n\n{\"name\": \"nobody\"}\n",
+        );
+        let (tally, out, notes) = run_at(&root.join("http/grpc.http"), &vars).await;
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!((tally.passed, tally.failed), (2, 1), "{out}");
+        assert!(
+            out.contains("✗ Nobody") && out.contains("NOT_FOUND (5)"),
             "{out}"
         );
         std::fs::remove_dir_all(&root).unwrap();

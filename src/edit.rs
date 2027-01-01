@@ -1004,6 +1004,36 @@ path = "/hooks/users"
     }
 
     #[test]
+    fn grpc_keys_are_kept() {
+        let text = "[[test]]\nname = \"hello\"\nurl = \"grpc://localhost:50051\"\ngrpc = \"hello.Greeter/SayHello\"\nproto = \"protos/hello.proto\"\njson = { name = \"Ada\" }\nreceive = 1\n";
+        let doc = read(text).unwrap();
+        assert_eq!(apply(text, &doc).unwrap(), text);
+        // Through the request editor too, with a check added.
+        let mut request = crate::toml_bru::read(&doc.tests[0]);
+        assert_eq!(
+            apply(
+                text,
+                &EditDoc {
+                    tests: vec![crate::toml_bru::write(&doc.tests[0], &request).unwrap()],
+                    ..doc.clone()
+                }
+            )
+            .unwrap(),
+            text
+        );
+        request.url = "grpc://localhost:50052".into();
+        let saved = apply(
+            text,
+            &EditDoc {
+                tests: vec![crate::toml_bru::write(&doc.tests[0], &request).unwrap()],
+                ..doc.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(saved, text.replace("50051", "50052"));
+    }
+
+    #[test]
     fn graphql_round_trip() {
         let text = "[[test]]\nname = \"users\"\nurl = \"/api\"\ngraphql = \"\"\"\nquery($n: Int) { users(first: $n) { id } }\n\"\"\"\nvariables = { n = 3 }\n";
         let doc = read(text).unwrap();

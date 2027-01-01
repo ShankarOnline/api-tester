@@ -251,6 +251,11 @@ fn scripts(value: Option<&Value>, blocks: &mut Vec<Block>) {
             Some("before-request") => "script:pre-request",
             Some("after-response") => "script:post-response",
             Some("tests") => "tests",
+            // gRPC's own, which Hermetic doesn't run (it says so).
+            Some("grpc:before-call-start") => "script:grpc:before-call-start",
+            Some("grpc:before-message-send") => "script:grpc:before-message-send",
+            Some("grpc:after-message-receive") => "script:grpc:after-message-receive",
+            Some("grpc:after-call-end") => "script:grpc:after-call-end",
             _ => continue,
         };
         blocks.extend(text_block(name, code));
@@ -279,8 +284,7 @@ pub fn to_bru(text_in: &str) -> Result<BruFile> {
 
     match kind.as_str() {
         "http" | "graphql" => request(&doc, &kind, &mut blocks),
-        // Kinds Hermetic doesn't send: a block that says what it is.
-        "grpc" => blocks.push(Block::new("grpc", Body::Dict(Vec::new()))),
+        "grpc" => grpc(&doc, &mut blocks),
         "websocket" => websocket(&doc, &mut blocks),
         // The collection itself, or a folder.
         _ => shared(doc.get("request"), &mut blocks),
@@ -289,6 +293,69 @@ pub fn to_bru(text_in: &str) -> Result<BruFile> {
     let mut file = BruFile::default();
     file.blocks = blocks;
     Ok(file)
+}
+
+/// A gRPC request as Bruno's `.bru` has it: a `grpc` block, the
+/// metadata, and a `body:grpc` block for each message.
+fn grpc(doc: &Value, blocks: &mut Vec<Block>) {
+    let grpc = doc.get("grpc").cloned().unwrap_or(Value::Null);
+    let (auth_mode, auth_block) = auth(grpc.get("auth"));
+    let mut pairs = vec![Pair::new("url", text(grpc.get("url")))];
+    for (key, from) in [
+        ("method", "method"),
+        ("methodType", "methodType"),
+        ("protoPath", "protoFilePath"),
+    ] {
+        let value = text(grpc.get(from));
+        if !value.is_empty() {
+            pairs.push(Pair::new(key, value));
+        }
+    }
+    pairs.push(Pair::new("body", "grpc"));
+    pairs.push(Pair::new("auth", auth_mode.as_str()));
+    // Hermetic's own: how many messages to wait for.
+    if let Some(receive) = grpc.get("receive").filter(|r| r.is_number()) {
+        pairs.push(Pair::new("receive", receive.to_string()));
+    }
+    blocks.push(Block::new("grpc", Body::Dict(pairs)));
+    blocks.extend(dict("headers", rows(list(grpc.get("headers")))));
+    blocks.extend(dict("metadata", rows(list(grpc.get("metadata")))));
+    blocks.extend(auth_block);
+    // One message as text, or a list of titled ones.
+    let one;
+    let messages: &[Value] = match grpc.get("message") {
+        Some(Value::Array(items)) => items,
+        Some(message) if !message.is_null() => {
+            one = [message.clone()];
+            &one
+        }
+        _ => &[],
+    };
+    for (i, item) in messages.iter().enumerate() {
+        let title = match text(item.get("title")) {
+            t if t.is_empty() => format!("message {}", i + 1),
+            t => t,
+        };
+        let content = match item.get("message") {
+            Some(message) => text(Some(message)),
+            None if item.is_string() => text(Some(item)),
+            None => String::new(),
+        };
+        blocks.push(Block::new(
+            "body:grpc",
+            Body::Dict(vec![
+                Pair::new("name", title),
+                Pair::new("content", content),
+            ]),
+        ));
+    }
+    if let Some(timeout) = get(doc, &["settings", "timeout"]).filter(|t| t.is_number()) {
+        blocks.push(Block::new(
+            "settings",
+            Body::Dict(vec![Pair::new("timeout", timeout.to_string())]),
+        ));
+    }
+    runtime(doc, blocks);
 }
 
 /// A WebSocket request as Bruno's `.bru` has it: a `ws` block, and a
@@ -1231,6 +1298,33 @@ docs: Makes a user.
         );
         assert_eq!(r.body, "{ me { id } }");
         assert_eq!(r.graphql_vars, "{\"a\":1}");
+        let grpc = to_bru(
+            "info:\n  name: G\n  type: grpc\n\ngrpc:\n  url: localhost:50051\n  method: /hello.Greeter/SayHello\n  methodType: unary\n  protoFilePath: protos/hello.proto\n  metadata:\n    - name: x-token\n      value: t0k\n  message:\n    - title: first\n      message: |-\n        {}\n\nruntime:\n  scripts:\n    - type: grpc:after-call-end\n      code: |-\n        console.log(1);\n",
+        )
+        .unwrap();
+        let block = grpc.block("grpc").unwrap();
+        assert_eq!(
+            (
+                block.get("url"),
+                block.get("method"),
+                block.get("protoPath")
+            ),
+            (
+                Some("localhost:50051".into()),
+                Some("/hello.Greeter/SayHello".into()),
+                Some("protos/hello.proto".into())
+            )
+        );
+        assert_eq!(
+            grpc.block("metadata").unwrap().get("x-token"),
+            Some("t0k".into())
+        );
+        let message = grpc.block("body:grpc").unwrap();
+        assert_eq!(
+            (message.get("name"), message.get("content")),
+            (Some("first".into()), Some("{}".into()))
+        );
+        assert!(grpc.block("script:grpc:after-call-end").is_some());
         let ws = to_bru("info:\n  name: S\n  type: websocket\n").unwrap();
         assert!(ws.block("ws").is_some());
         assert!(to_bru("- a\n- b\n").is_err());

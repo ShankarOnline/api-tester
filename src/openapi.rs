@@ -138,6 +138,10 @@ pub fn infer(seen: &[Seen], title: &str) -> Value {
         let Ok(url) = Url::parse(&s.url) else {
             continue;
         };
+        // A gRPC call is described by its .proto file, not by OpenAPI.
+        if crate::grpc::is_grpc(&s.url) {
+            continue;
+        }
         let (server, path) = split_path(&s.template, &url, &known);
         if !servers.contains(&server) {
             servers.push(server);

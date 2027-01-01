@@ -306,6 +306,9 @@
           {:else if tab === "body" && req.body_mode === "ws"}
             <p class="hint">A WebSocket request. Hermetic connects, sends the messages in the file in order, and waits for an answer to each. The answers are checked as a JSON list: <code>res.body[0]</code> is the first.</p>
             <p class="hint">The messages are kept as they are here: change them in the file, or in Bruno.</p>
+          {:else if tab === "body" && req.body_mode === "grpc"}
+            <p class="hint">A gRPC request. Hermetic calls the method with the messages in the file and checks the answer as JSON: <code>res.body.field</code>, or <code>res.body[0]</code> for the first message when the server sends a stream. A call that ends with a status other than OK fails.</p>
+            <p class="hint">The method, the <code>.proto</code> file, the metadata and the messages are kept as they are here: change them in the file, or in Bruno.</p>
           {:else if tab === "body"}
             <label class="mode">Body
               <select bind:value={req.body_mode}>

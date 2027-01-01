@@ -107,6 +107,7 @@ but not `NAME`, is an error.
 | `graphql` | A GraphQL query or mutation: sent with POST as `{"query", "variables"}` (see [GraphQL](#graphql)). Use it instead of `body` or `json`. |
 | `variables` | Table of the variables for `graphql`. |
 | `send`, `receive`, `wait_ms` | For a [WebSocket](#websocket) test: the messages to send, how many to wait for (1), and for how long (5000 ms). |
+| `grpc`, `proto` | For a gRPC test: the method to call (`package.Service/Method`) and the service's `.proto` file. The message is `json`. See [grpc.md](grpc.md). Needs Hermetic 1.1. |
 | `save` | Table of `variable = "/json/pointer"` (or a JSONPath, `"$.items[0].id"`): values taken from the response for later tests. Saved only when the test passes. |
 | `replay` | Send a recorded webhook fixture (see below) instead of `body`/`json`. |
 | `sign` | Sign the request body: `{ scheme = "stripe", secret_env = "STRIPE_SECRET" }`. |
@@ -225,6 +226,24 @@ messages have come, or takes longer than `wait_ms`.
 WebSocket requests in Bruno, OpenCollection and `.http` files run the
 same way: see [bruno.md](bruno.md#graphql-and-websocket) and
 [http.md](http.md#websocket-and-graphql).
+
+## gRPC
+
+A test with a `grpc` key calls a gRPC method. The message is written as
+JSON, and so is the answer:
+
+```toml
+[[test]]
+name = "say hello"
+url = "grpc://localhost:50051"
+grpc = "helloworld.Greeter/SayHello"
+proto = "protos/helloworld.proto"
+json = { name = "Ada" }
+expect.json = { "/message" = "Hello Ada" }
+```
+
+Streams, calls with no `.proto` file, failed calls, and gRPC in Bruno
+collections and `.http` files are in [grpc.md](grpc.md).
 
 ## Scripts
 

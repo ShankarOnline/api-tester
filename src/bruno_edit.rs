@@ -82,6 +82,7 @@ const ORDER: &[&str] = &[
     "params:query",
     "params:path",
     "headers",
+    "metadata",
     "auth",
     "auth:awsv4",
     "auth:basic",
@@ -103,6 +104,7 @@ const ORDER: &[&str] = &[
     "body:graphql",
     "body:graphql:vars",
     "body:ws",
+    "body:grpc",
     "vars:pre-request",
     "vars:post-response",
     "assert",
@@ -149,17 +151,21 @@ fn text(file: &BruFile, block: &str) -> String {
 }
 
 /// The request's method block (`get { ... }`, or `http { method: ... }`),
-/// or a WebSocket request's `ws` block.
+/// or a WebSocket request's `ws` block, or a gRPC request's `grpc`.
 fn http_block(file: &BruFile) -> Option<&Block> {
     file.blocks
         .iter()
         .find(|b| METHODS.contains(&b.name.as_str()) || b.name == "http")
         .or_else(|| file.block(WS))
+        .or_else(|| file.block(GRPC))
 }
 
 /// The block of a WebSocket request, which the editor shows with the
 /// method "ws". Its messages (`body:ws` blocks) are kept as they are.
 const WS: &str = "ws";
+/// The block of a gRPC request, shown with the method "grpc". Its
+/// method, `.proto` file, metadata and messages are kept as they are.
+const GRPC: &str = "grpc";
 
 impl BruRequest {
     /// Reads the parts the editor shows. `fallback_name` is used when the
@@ -214,11 +220,13 @@ impl BruRequest {
         // The method block: its name is the method. A changed method moves
         // its keys to a block with the new name.
         let method = self.method.to_lowercase();
-        // A WebSocket request stays one: its block has no method.
-        let ws = http_block(file).is_some_and(|b| b.name == WS);
-        let standard = ws || METHODS.contains(&method.as_str());
-        let wanted = if ws {
-            WS
+        // A WebSocket or gRPC request stays one: its block has no method.
+        let own = http_block(file)
+            .map(|b| b.name.as_str())
+            .and_then(|name| [WS, GRPC].into_iter().find(|kind| *kind == name));
+        let standard = own.is_some() || METHODS.contains(&method.as_str());
+        let wanted = if let Some(own) = own {
+            own
         } else if standard {
             method.as_str()
         } else {
@@ -562,6 +570,33 @@ mod tests {
         assert_eq!(
             out,
             "meta {\n  name: Chat\n  type: ws\n  seq: 1\n}\n\nws {\n  url: ws://localhost:3000/lobby\n  body: ws\n  auth: inherit\n}\n\nheaders {\n  x-room: lobby\n}\n\nbody:ws {\n  name: message 1\n  type: text\n  content: '''\n    hello\n  '''\n}\n\nassert {\n  res.status: eq 101\n}\n"
+        );
+    }
+
+    #[test]
+    fn grpc_requests_stay_grpc() {
+        let text = "meta {\n  name: Hello\n  type: grpc\n  seq: 1\n}\n\ngrpc {\n  url: grpc://localhost:50051\n  method: /hello.Greeter/SayHello\n  body: grpc\n  auth: inherit\n  methodType: unary\n  protoPath: protos/hello.proto\n}\n\nmetadata {\n  x-token: t0k\n}\n\nbody:grpc {\n  name: message 1\n  content: '''\n    {}\n  '''\n}\n";
+        let mut file = BruFile::parse(text).unwrap();
+        let mut r = BruRequest::read(&file, "Hello");
+        assert_eq!(
+            (r.method.as_str(), r.url.as_str(), r.body_mode.as_str()),
+            ("grpc", "grpc://localhost:50051", "grpc")
+        );
+        // Unchanged: the same text.
+        r.apply(&mut file);
+        assert_eq!(file.to_bru(), text);
+        // The URL and a check can be edited; the rest stays.
+        r.url = "grpc://localhost:50052".into();
+        r.asserts.push(Kv {
+            name: "res.body.message".into(),
+            value: "eq Hello".into(),
+            enabled: true,
+            description: String::new(),
+        });
+        r.apply(&mut file);
+        assert_eq!(
+            file.to_bru(),
+            text.replace("50051", "50052") + "\nassert {\n  res.body.message: eq Hello\n}\n"
         );
     }
 

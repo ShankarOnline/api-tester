@@ -90,6 +90,7 @@ const METHODS: &[&str] = &[
     // JetBrains': a WebSocket, and a GraphQL query or subscription.
     "WEBSOCKET",
     "GRAPHQL",
+    "GRPC",
 ];
 
 /// The line between two messages of a `WEBSOCKET` request (JetBrains):
@@ -703,6 +704,34 @@ fn with_query(url: &str, query: &[(String, String)]) -> String {
     out
 }
 
+/// A body as the messages in it, which have `===` lines between them,
+/// and how many of those lines say to wait for the server first.
+fn split_messages(body: &str) -> (Vec<String>, usize) {
+    let mut messages = vec![String::new()];
+    let mut waits = 0;
+    for line in body.lines() {
+        match message_break(line) {
+            Some(wait) => {
+                waits += usize::from(wait);
+                messages.push(String::new());
+            }
+            None => {
+                let message = messages.last_mut().expect("never empty");
+                if !message.is_empty() {
+                    message.push('\n');
+                }
+                message.push_str(line);
+            }
+        }
+    }
+    let messages = messages
+        .iter()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .collect();
+    (messages, waits)
+}
+
 /// One request as a test.
 fn to_test(
     request: &Request,
@@ -811,10 +840,51 @@ fn to_test(
     let socket = request.method == "WEBSOCKET" || crate::websocket::is_websocket(&url);
     let method = match request.method.as_str() {
         "WEBSOCKET" => "GET",
-        "GRAPHQL" => "POST",
+        "GRAPHQL" | "GRPC" => "POST",
         other => other,
     };
+    // JetBrains' `GRPC host:port/package.Service/Method`: the last two
+    // parts of the URL are the method to call.
+    let mut grpc = None;
+    if request.method == "GRPC" {
+        let parts = url
+            .trim_end_matches('/')
+            .rsplit_once('/')
+            .and_then(|(rest, method)| Some((rest.rsplit_once('/')?, method)));
+        let Some(((address, service), method)) = parts.filter(|((address, _), _)| {
+            !address.is_empty() && !address.ends_with('/') && !address.ends_with(':')
+        }) else {
+            bail!(
+                "GRPC {url}: write the server, the service and the method, like GRPC localhost:50051/helloworld.Greeter/SayHello"
+            );
+        };
+        grpc = Some(format!("{service}/{method}"));
+        url = address.to_string();
+    }
     let mut case = TestCase::new(name, method, url);
+    if grpc.is_some() {
+        // `# @proto file.proto` names the service's .proto file; with
+        // none, the server is asked (reflection).
+        case.proto_file = request
+            .meta
+            .iter()
+            .find(|(k, _)| k == "proto")
+            .map(|(_, path)| dir.join(fill(path.trim())));
+        case.proto_paths = vec![dir.to_path_buf()];
+        // Several messages (for a method that takes a stream) have
+        // `===` lines between them.
+        let text = body.take().unwrap_or_default();
+        if text.lines().any(|line| message_break(line).is_some()) {
+            case.send = split_messages(&text)
+                .0
+                .into_iter()
+                .map(Value::from)
+                .collect();
+        } else if !text.trim().is_empty() {
+            body = Some(text);
+        }
+    }
+    case.grpc = grpc;
     case.is_graphql = graphql;
     let number = |key: &str| -> Result<Option<u64>> {
         let Some((_, value)) = request.meta.iter().find(|(k, _)| k == key) else {
@@ -831,29 +901,8 @@ fn to_test(
     if socket && !graphql {
         // The body is the messages to send, with `===` lines between
         // them; `=== wait-for-server` waits for an answer first.
-        let mut messages = vec![String::new()];
-        let mut waits = 0;
-        for line in body.take().unwrap_or_default().lines() {
-            match message_break(line) {
-                Some(wait) => {
-                    waits += usize::from(wait);
-                    messages.push(String::new());
-                }
-                None => {
-                    let message = messages.last_mut().expect("never empty");
-                    if !message.is_empty() {
-                        message.push('\n');
-                    }
-                    message.push_str(line);
-                }
-            }
-        }
-        let messages: Vec<Value> = messages
-            .iter()
-            .map(|m| m.trim())
-            .filter(|m| !m.is_empty())
-            .map(Value::from)
-            .collect();
+        let (messages, waits) = split_messages(&body.take().unwrap_or_default());
+        let messages: Vec<Value> = messages.into_iter().map(Value::from).collect();
         // An answer to each message (or each wait-for-server), unless
         // `# @receive` says how many.
         case.receive = case.receive.or(Some(waits.max(messages.len()).max(1)));
@@ -1675,6 +1724,49 @@ a=1
         .unwrap();
         assert!(file.notes[0].contains("no OAuth 2 settings called \"gone\""));
         assert!(file.tests[0].auth.is_none());
+    }
+
+    #[test]
+    fn grpc_requests() {
+        let text = "# @proto api/hello.proto\nGRPC localhost:50051/hello.Greeter/SayHello\nx-token: t0k\n\n{\n  \"name\": \"Ada\"\n}\n\n###\n# @receive 2\nGRPC grpcs://{{host}}/hello.Greeter/Chat\n\n{\"name\": \"Ada\"}\n===\n{\"name\": \"Grace\"}\n\n###\nGRPC {{host}}/hello.Greeter/Empty\n";
+        let file = load_text(Path::new("/nowhere/x.http"), text).unwrap();
+        let hello = &file.tests[0];
+        assert_eq!(hello.url, "localhost:50051");
+        assert_eq!(hello.grpc.as_deref(), Some("hello.Greeter/SayHello"));
+        assert_eq!(
+            hello.proto_file.as_deref(),
+            Some(Path::new("/nowhere/api/hello.proto"))
+        );
+        assert_eq!(hello.headers["x-token"], "t0k");
+        assert_eq!(hello.body.as_deref(), Some("{\n  \"name\": \"Ada\"\n}"));
+        assert!(hello.send.is_empty());
+
+        let chat = &file.tests[1];
+        assert_eq!(chat.url, "grpcs://{{host}}");
+        assert_eq!(chat.grpc.as_deref(), Some("hello.Greeter/Chat"));
+        assert_eq!(
+            chat.send,
+            [
+                Value::from("{\"name\": \"Ada\"}"),
+                Value::from("{\"name\": \"Grace\"}")
+            ]
+        );
+        assert_eq!((chat.receive, chat.proto_file.as_ref()), (Some(2), None));
+
+        let empty = &file.tests[2];
+        assert_eq!(empty.url, "{{host}}");
+        assert!(empty.body.is_none() && empty.send.is_empty());
+
+        for bad in [
+            "GRPC localhost:50051\n",
+            "GRPC grpc://localhost:50051/SayHello\n",
+        ] {
+            let err = load_text(Path::new("/nowhere/x.http"), bad).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("the service and the method"),
+                "{err:#}"
+            );
+        }
     }
 
     #[test]

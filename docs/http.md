@@ -50,6 +50,9 @@ Authorization: Bearer {{login.response.body.$.token}}
 - **WebSocket and GraphQL requests**, as JetBrains writes them:
   `WEBSOCKET ws://...` and `GRAPHQL url`. See
   [below](#websocket-and-graphql).
+- **gRPC requests**, as JetBrains writes them:
+  `GRPC host:port/package.Service/Method`. See
+  [grpc.md](grpc.md#in-http-files).
 - **`curl` commands** instead of a request line.
 - **File variables**: `@name = value` lines, used as `{{name}}`, or
   `{{%name}}` for the value URL-encoded. A value may use other variables,

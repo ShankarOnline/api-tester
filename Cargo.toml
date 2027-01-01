@@ -9,7 +9,7 @@ homepage = "https://toggleminds.com/hermetic/"
 
 [dependencies]
 anyhow = "1.0.105"
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["http2"] }
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 hex = "0.4.3"
@@ -33,6 +33,13 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 toml = "1.2.3"
 toml_edit = "0.25.22"
 url = "2.5.9"
+prost-reflect = { version = "0.16.5", features = ["serde"] }
+protox = "0.10.0"
+http-body-util = "0.1.5"
+bytes = "1.12.2"
+percent-encoding = "2.3.2"
+http-body = "1.1.0"
+http = "1"
 
 # The OS keychain, for {{keychain.NAME}}: each system's own store.
 [target.'cfg(target_os = "macos")'.dependencies]

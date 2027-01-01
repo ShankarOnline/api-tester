@@ -677,6 +677,17 @@ client.global.set(\"id\", response.body.id);
     }
 
     #[test]
+    fn grpc_requests_stay_grpc() {
+        let text = "# @proto protos/hello.proto\nGRPC localhost:50051/hello.Greeter/SayHello\nx-token: t0k\n\n{\"name\": \"Ada\"}\n===\n{\"name\": \"Grace\"}\n";
+        let mut r = first(text, 0);
+        assert_eq!(r.method, "grpc");
+        assert_eq!(apply(text, 0, &r).unwrap(), None);
+        r.headers.push(kv("x-more", "1", true));
+        let saved = apply(text, 0, &r).unwrap().unwrap();
+        assert_eq!(saved, text.replace("t0k\n", "t0k\nx-more: 1\n"));
+    }
+
+    #[test]
     fn unchanged_saves_nothing() {
         for i in 0..2 {
             assert_eq!(apply(FILE, i, &first(FILE, i)).unwrap(), None);

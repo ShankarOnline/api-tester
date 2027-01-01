@@ -216,14 +216,24 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 - [x] **GraphQL subscriptions**: a GraphQL request to a `ws://` URL
       subscribes and checks the results, in every format
       (`graphql-transport-ws` and the older `graphql-ws`)
+- [x] **gRPC**: a `grpc` key in `.toml` tests, Bruno's gRPC requests
+      (`.bru` and OpenCollection YAML) and JetBrains' `GRPC` requests in
+      `.http` files call a method and check the answer as JSON. The
+      messages come from the service's `.proto` file or, with none, from
+      the server (reflection). One message or a stream, either way; plain
+      or TLS; recorded and played back by `--cassette`. See
+      [docs/grpc.md](docs/grpc.md).
 
 ## Next
 
 - [ ] Signed Windows builds: free signing for open source projects from
       SignPath Foundation, being applied for
       ([Code signing policy](docs/code-signing-policy.md))
-- [ ] gRPC requests (they need the service's `.proto` files or server
-      reflection)
+- [ ] gRPC conversations: a method that streams both ways, where each
+      message is sent after the last answer (today all the messages are
+      sent, then the answers read); Bruno's gRPC scripts; client
+      certificates; writing a gRPC request's method and messages in the
+      app (they are edited in the file)
 
 ## IDE plugins
 
