@@ -174,7 +174,10 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       saving, commit and pull from the app
 - [x] **GraphQL in `.toml` tests**: `graphql` and `variables`, failing on
       `errors` in the response; edited in the app
-- [ ] WebSocket and gRPC requests
+- [x] **WebSocket tests** in `.toml` files: `send`, `receive`, and the
+      messages checked like a response
+- [ ] gRPC requests (after 1.0: they need the service's `.proto` files or
+      server reflection)
 - [ ] Security: a CycloneDX SBOM with each release, `cargo deny` and
       `cargo audit` in CI, signed Windows builds, checksums for every download
 - [ ] Nix packaging for the desktop app (crane + bun2nix)

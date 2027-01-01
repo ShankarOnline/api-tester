@@ -451,6 +451,7 @@ mod tests {
             url: Url::parse("https://e.com/users/1?x=a b").unwrap(),
             headers,
             body: Some(br#"{"name":"O'Brien"}"#.to_vec()),
+            websocket: None,
         };
         let command = to_curl(&prepared);
         let back = parse(&command).unwrap();

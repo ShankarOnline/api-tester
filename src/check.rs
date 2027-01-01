@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::testfile::Expect;
 
 /// The parts of an HTTP response that tests can check.
+#[derive(Debug)]
 pub struct Response {
     pub status: u16,
     pub headers: HeaderMap,

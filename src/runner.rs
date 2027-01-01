@@ -877,6 +877,9 @@ pub struct Prepared {
     pub url: Url,
     pub headers: HeaderMap,
     pub body: Option<Vec<u8>>,
+    /// For a WebSocket test: what to do once connected. `body` is then
+    /// the messages to send as a JSON list, for reports and cassettes.
+    pub websocket: Option<crate::websocket::Plan>,
 }
 
 /// Works out the request a test (with its placeholders filled in) sends:
@@ -927,11 +930,32 @@ pub fn prepare(case: &TestCase) -> Result<Prepared> {
         let bytes = body.as_deref().unwrap_or_default();
         signature::sign_into(&mut headers, sign.scheme, &sign.secret()?, bytes)?;
     }
+    let websocket = crate::websocket::is_websocket(url.as_str()).then(|| crate::websocket::Plan {
+        send: case
+            .send
+            .iter()
+            .map(crate::websocket::message_text)
+            .collect(),
+        receive: case.receive.unwrap_or(1),
+        wait: Duration::from_millis(case.wait_ms.unwrap_or(5000)),
+    });
+    let body = match &websocket {
+        Some(plan) if body.is_some() || plan.send.is_empty() => body,
+        Some(plan) => Some(serde_json::to_vec(&plan.send)?),
+        None if !case.send.is_empty() || case.receive.is_some() || case.wait_ms.is_some() => {
+            anyhow::bail!(
+                "`send`, `receive` and `wait_ms` are for a WebSocket test: the URL must start ws:// or wss://, not {}://",
+                url.scheme()
+            )
+        }
+        None => body,
+    };
     Ok(Prepared {
         method: case.method()?,
         url,
         headers,
         body,
+        websocket,
     })
 }
 
@@ -991,6 +1015,9 @@ async fn send(client: &Client, prepared: Prepared) -> Result<Response> {
 }
 
 async fn send_direct(client: &Client, prepared: Prepared) -> Result<Response> {
+    if let Some(plan) = &prepared.websocket {
+        return crate::websocket::exchange(&prepared.url, &prepared.headers, plan).await;
+    }
     let mut request = client
         .request(prepared.method, prepared.url)
         .headers(prepared.headers);
@@ -1804,6 +1831,55 @@ expect.json = { "/path" = "/users/7" }
             },
             "{output}"
         );
+    }
+
+    #[tokio::test]
+    async fn websocket_test_in_a_file() {
+        let base = crate::websocket::tests::serve_echo().await;
+        let (tally, output) = run(
+            r#"
+            [vars]
+            room = "lobby"
+
+            [[test]]
+            name = "chat"
+            url = "{{base}}/chat"
+            send = ["hello", { join = "{{room}}" }]
+            receive = 2
+            expect.status = 101
+            expect.json = { "/0/echo" = "hello", "$[1].echo.join" = "lobby" }
+            save = { joined = "/1/echo/join" }
+
+            [[test]]
+            name = "uses {{joined}}"
+            url = "{{base}}"
+            send = ["{{joined}}"]
+            expect.body_contains = "lobby"
+
+            [[test]]
+            name = "closed early"
+            url = "{{base}}"
+            send = ["bye"]
+
+            [[test]]
+            name = "not a websocket"
+            url = "http://127.0.0.1:1/"
+            send = ["x"]
+            "#,
+            &base,
+        )
+        .await;
+        assert_eq!(
+            tally,
+            Tally {
+                passed: 2,
+                failed: 2,
+                skipped: 0
+            },
+            "{output}"
+        );
+        assert!(output.contains("closed after 0 of 1"), "{output}");
+        assert!(output.contains("must start ws:// or wss://"), "{output}");
     }
 
     #[tokio::test]

@@ -798,6 +798,7 @@ mod tests {
             url: Url::parse(url).unwrap(),
             headers: HeaderMap::new(),
             body: None,
+            websocket: None,
         }
     }
 

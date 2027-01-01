@@ -100,6 +100,7 @@ but not `NAME`, is an error.
 | `json` | A request body as JSON; also sets `Content-Type: application/json`. Use `body` or `json`, not both. |
 | `graphql` | A GraphQL query or mutation: sent with POST as `{"query", "variables"}` (see [GraphQL](#graphql)). Use it instead of `body` or `json`. |
 | `variables` | Table of the variables for `graphql`. |
+| `send`, `receive`, `wait_ms` | For a [WebSocket](#websocket) test: the messages to send, how many to wait for (1), and for how long (5000 ms). |
 | `save` | Table of `variable = "/json/pointer"` (or a JSONPath, `"$.items[0].id"`): values taken from the response for later tests. Saved only when the test passes. |
 | `replay` | Send a recorded webhook fixture (see below) instead of `body`/`json`. |
 | `sign` | Sign the request body: `{ scheme = "stripe", secret_env = "STRIPE_SECRET" }`. |
@@ -160,6 +161,33 @@ expect.json = { "/errors/0/message" = "Not signed in" }
 
 GraphQL requests in Bruno, OpenCollection and `.http` files are sent too;
 there, check `errors` with an assertion.
+
+## WebSocket
+
+A test whose URL starts `ws://` or `wss://` connects, sends its messages
+in order, waits for the answers, and closes:
+
+```toml
+[[test]]
+name = "join the lobby"
+url = "ws://localhost:3000/chat"
+headers = { Authorization = "Bearer {{token}}" }
+send = ["hello", { join = "{{room}}" }]   # text as it is; a table as JSON
+receive = 2                               # messages to wait for (1 if left out)
+wait_ms = 2000                            # for this long (5000 if left out)
+expect.status = 101
+expect.json = { "/0/type" = "welcome", "$[1].room" = "lobby" }
+save = { session = "/0/session" }
+```
+
+What comes back is checked like any response. The status is 101
+(Switching Protocols), the headers are the handshake's, and **the body is
+a JSON list of the messages received**: each as JSON if it is JSON, and as
+text otherwise. So `/0/type` is the first message's `type`, and
+`body_contains`, `save` and scripts work as usual.
+
+The test fails if the server can't be reached, closes before `receive`
+messages have come, or takes longer than `wait_ms`.
 
 ## Scripts
 

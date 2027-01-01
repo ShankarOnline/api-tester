@@ -34,4 +34,5 @@ pub mod testfile;
 pub mod toml_bru;
 pub mod toml_collection;
 pub mod vars;
+pub mod websocket;
 pub mod yaml_out;

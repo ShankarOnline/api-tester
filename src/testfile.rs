@@ -174,6 +174,17 @@ pub struct TestCase {
     pub graphql: Option<String>,
     /// The variables for `graphql`.
     pub variables: Option<Value>,
+    /// For a WebSocket test (a `ws://` or `wss://` URL): the messages to
+    /// send once connected, in order. Text is sent as it is; a table or
+    /// list as JSON.
+    #[serde(default)]
+    pub send: Vec<Value>,
+    /// For a WebSocket test: how many messages to wait for (1 if left
+    /// out). They are the response body, as a JSON list.
+    pub receive: Option<usize>,
+    /// For a WebSocket test: how long to wait for them, in milliseconds
+    /// (5000 if left out).
+    pub wait_ms: Option<u64>,
     #[serde(default)]
     pub expect: Expect,
     /// Variable name -> JSON Pointer (or JSONPath) into the response body. Saved only
@@ -499,6 +510,9 @@ impl TestCase {
             json: None,
             graphql: None,
             variables: None,
+            send: Vec::new(),
+            receive: None,
+            wait_ms: None,
             expect: Expect::default(),
             save: BTreeMap::new(),
             webhook: None,
@@ -561,6 +575,16 @@ impl TestCase {
         {
             bail!("`graphql` is the body: leave out `body`, `json` and `replay`");
         }
+        if !self.send.is_empty()
+            && (self.body.is_some()
+                || self.json.is_some()
+                || self.graphql.is_some()
+                || self.replay.is_some())
+        {
+            bail!(
+                "`send` is for a WebSocket test: leave out `body`, `json`, `graphql` and `replay`"
+            );
+        }
         match &self.variables {
             Some(_) if self.graphql.is_none() => {
                 bail!("`variables` goes with `graphql`, which isn't set")
@@ -608,6 +632,9 @@ impl TestCase {
         }
         if let Some(variables) = &mut self.variables {
             f(Json(variables))?;
+        }
+        for message in &mut self.send {
+            f(Json(message))?;
         }
         self.expect.each_template(f)?;
         if let Some(webhook) = &mut self.webhook {

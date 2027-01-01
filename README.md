@@ -109,6 +109,13 @@ check its signature, and replay recorded fixtures. See [`samples/`](samples/)
 for working examples of each, and [docs/test-files.md](docs/test-files.md)
 for the whole format.
 
+**GraphQL and WebSocket** tests are a key each: `graphql` (with
+`variables`) sends a query and fails the test if the response has
+`errors`; a `ws://` URL with `send = ["hello"]` opens a WebSocket, and the
+messages that come back are checked like a response body. Checks and
+saved values take a JSON Pointer (`/items/0/id`) or a JSONPath
+(`$.items[?(@.sku == 'tea')].price`).
+
 **Bruno collections** run as they are, with no import, in `.bru` or
 OpenCollection YAML: `hermetic test my-api --env Local` runs the collection
 in `my-api` (environments, inherited headers, auth and variables, and its
