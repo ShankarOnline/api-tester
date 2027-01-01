@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
 use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
 
-use hermetic::{catcher, contract, fixture, openapi, report, runner, signature, vars};
+use hermetic::{catcher, contract, fixture, import, openapi, report, runner, signature, vars};
 
 /// A hermetic API testing tool.
 #[derive(Parser)]
@@ -32,6 +32,22 @@ enum Command {
     /// Run tests and write API docs (OpenAPI 3.1) from what they sent and
     /// got back. Hand edits to the file are kept on the next run.
     Docs(DocsArgs),
+    /// Turn a Postman collection or an OpenAPI 3 description into a Bruno
+    /// collection (a folder of .bru files) that Hermetic and Bruno open.
+    Import(ImportArgs),
+}
+
+#[derive(Args)]
+struct ImportArgs {
+    /// A Postman collection (v2.0 or v2.1) or an OpenAPI 3 file (JSON or
+    /// YAML), and any Postman environment files to bring with it.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+
+    /// The folder to make the collection in (new, or empty). Postman
+    /// environments given on their own are added to the collection here.
+    #[arg(long, value_name = "DIR")]
+    to: PathBuf,
 }
 
 #[derive(Args)]
@@ -174,6 +190,7 @@ async fn main() -> Result<ExitCode> {
         Command::Test(args) => test(args).await,
         Command::Catch(args) => catch(args).await.map(|()| ExitCode::SUCCESS),
         Command::Docs(args) => docs(args).await,
+        Command::Import(args) => import_files(args).map(|()| ExitCode::SUCCESS),
         Command::Replay(args) => replay(args).await,
     };
     match result {
@@ -228,6 +245,54 @@ async fn run_tests(args: TestArgs) -> Result<runner::Run> {
         writeln!(out, "JUnit XML: {}", path.display())?;
     }
     Ok(run)
+}
+
+/// `hermetic import`: makes a Bruno collection from other tools' files.
+fn import_files(args: ImportArgs) -> Result<()> {
+    let mut collection: Option<import::Collection> = None;
+    let mut envs = Vec::new();
+    for path in &args.files {
+        let (kind, doc) = import::read(path)?;
+        let made = match kind {
+            import::Kind::PostmanEnvironment => {
+                envs.push(import::postman_environment(&doc));
+                continue;
+            }
+            import::Kind::PostmanCollection => import::postman(&doc),
+            import::Kind::OpenApi => import::openapi(&doc),
+        };
+        if collection.is_some() {
+            anyhow::bail!("give one collection or OpenAPI file at a time (and any environments)");
+        }
+        collection = Some(made);
+    }
+    let Some(mut collection) = collection else {
+        // Only environments: they join the collection already there.
+        let n = import::write_envs(&envs, &args.to)?;
+        writeln!(
+            io::stdout(),
+            "Added {n} environments to {}",
+            args.to.display()
+        )?;
+        return Ok(());
+    };
+    collection.envs.extend(envs);
+    let written = import::write(&collection, &args.to)?;
+    let mut out = io::stdout();
+    writeln!(
+        out,
+        "Made {:?} in {}: {} requests, {} folders, {} environments",
+        collection.name,
+        args.to.display(),
+        written.requests,
+        written.folders,
+        written.environments
+    )?;
+    for note in &collection.notes {
+        writeln!(out, "  ! {note}")?;
+    }
+    writeln!(out, "Run it with: hermetic test {}", args.to.display())?;
+    Ok(())
 }
 
 /// `hermetic docs`: runs the tests, then describes what they saw.

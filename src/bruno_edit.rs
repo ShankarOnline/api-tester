@@ -412,7 +412,7 @@ fn set_description(pair: &mut Pair, description: &str) {
 }
 
 /// Sets a text block; empty text removes it.
-fn set_text(file: &mut BruFile, name: &str, text: &str) {
+pub(crate) fn set_text(file: &mut BruFile, name: &str, text: &str) {
     if text.trim().is_empty() {
         file.blocks.retain(|b| b.name != name);
         return;

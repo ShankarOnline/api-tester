@@ -775,6 +775,27 @@ fn open_http_collection(path: &Path) -> Result<Collection, String> {
     })
 }
 
+/// A collection made by an import.
+#[derive(Serialize)]
+struct ImportedCollection {
+    root: String,
+    requests: usize,
+    notes: Vec<String>,
+}
+
+/// Imports a Postman collection or an OpenAPI file as a new Bruno
+/// collection in a folder of its own inside `parent`.
+#[tauri::command]
+fn import_collection(file: String, parent: String) -> Result<ImportedCollection, String> {
+    let made = hermetic::import::import_file(Path::new(&file), Path::new(&parent))
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(ImportedCollection {
+        root: made.root.to_string_lossy().into_owned(),
+        requests: made.written.requests,
+        notes: made.notes,
+    })
+}
+
 /// Opens the Bruno collection holding `path` (its folder, or any folder
 /// or file in it).
 #[tauri::command]
@@ -1276,6 +1297,7 @@ pub fn run() {
             copy_as_curl,
             import_curl,
             open_collection,
+            import_collection,
             open_bru,
             save_bru,
             send_bru,

@@ -70,6 +70,27 @@
       if (collection) notify(String(e), true);
     }
   }
+  /** Makes a collection from a Postman collection or an OpenAPI file, in
+   * a new folder, and opens it. */
+  async function importCollection() {
+    const file = await open({
+      title: "Import a Postman collection or an OpenAPI file",
+      filters: [{ name: "Postman or OpenAPI", extensions: ["json", "yaml", "yml"] }],
+    });
+    if (!file) return;
+    const parent = await open({ directory: true, title: "Where to make the collection (it gets a folder of its own)" });
+    if (!parent) return;
+    try {
+      const made = await invoke<{ root: string; requests: number; notes: string[] }>("import_collection", { file, parent });
+      await openCollection(made.root);
+      const more = made.notes.length ? ` (${made.notes.length} things not imported: ${made.notes.join("; ")})` : "";
+      notify(`Imported ${made.requests} requests into ${made.root}${more}`, made.notes.length > 0);
+    } catch (e) {
+      openError = String(e);
+      if (collection) notify(String(e), true);
+    }
+  }
+
   const remembered = localStorage.getItem("collection");
   if (remembered) void openCollection(remembered);
 
@@ -158,14 +179,20 @@
     <div class="empty">
       <h2>Open a collection</h2>
       <p>Pick a Bruno collection's folder (with <code>bruno.json</code> or <code>opencollection.yml</code> in it), a Hermetic collection (with <code>hermetic.toml</code>), or a folder of REST Client <code>.http</code> files. Requests stay in their files: Hermetic edits them in place, so Bruno, your editor and git see the same files.</p>
-      <button type="button" class="primary" onclick={() => openCollection()}>Open collection…</button>
+      <div class="start">
+        <button type="button" class="primary" onclick={() => openCollection()}>Open collection…</button>
+        <button type="button" onclick={importCollection}>Import Postman or OpenAPI…</button>
+      </div>
       {#if openError}<p class="bad" role="alert">{openError}</p>{/if}
     </div>
   {:else}
     <aside aria-label="Collection">
       <div class="side-head">
         <strong title={collection.root}>{collection.tree.name}</strong>
-        <button type="button" class="icon" onclick={() => openCollection()} title="Open another collection">Open…</button>
+        <span class="head-buttons">
+          <button type="button" class="icon" onclick={importCollection} title="Import a Postman collection or an OpenAPI file">Import…</button>
+          <button type="button" class="icon" onclick={() => openCollection()} title="Open another collection">Open…</button>
+        </span>
       </div>
       <div class="side-tools">
         <input type="search" bind:value={filter} placeholder="Filter requests" aria-label="Filter requests" />
@@ -309,6 +336,8 @@
 {/snippet}
 
 <style>
+  .start { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .head-buttons { display: flex; gap: 4px; }
   .collection { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(230px, 290px) minmax(0, 1fr); }
   .collection.gone { display: none; }
   .collection:not(.gone):has(> .empty) { display: flex; }

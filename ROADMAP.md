@@ -127,8 +127,10 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       docs` writes, or your own): a documented path, method, status and
       content type, and a body that fits its schema. See
       [docs/ci.md](docs/ci.md#contracts).
-- [ ] **Importers**: Postman collections (v2.1) and OpenAPI 3 files into
-      Bruno collections, with `hermetic import` (ports `bruno-converters`)
+- [x] **Importers**: Postman collections (v2.0, v2.1) and environments,
+      and OpenAPI 3 files, into Bruno collections, with `hermetic import` or
+      Import… in the app. See
+      [docs/import.md](docs/import.md).
 - [ ] **More auth**: Digest, OAuth 2 (client credentials and password
       grants, the token fetched once per run) and AWS Signature v4, in Bruno
       and OpenCollection files and the app's Auth tab (ports

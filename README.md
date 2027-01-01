@@ -65,6 +65,7 @@ hermetic catch --port 7878 --record fixtures/       # catch (and save) webhooks
 hermetic replay fixtures/*.toml --to http://localhost:3000/webhooks \
   --sign stripe --secret-env STRIPE_WEBHOOK_SECRET    # send them again, re-signed
 hermetic docs api/ --html api.html                  # API docs from the tests
+hermetic import shop.postman_collection.json --to shop/   # from Postman or OpenAPI
 ```
 
 A test file is a list of requests and what to expect back:
@@ -123,6 +124,10 @@ JetBrains HTTP Client (`client`), in any of the formats. They run in a
 sandbox with no files, network or processes; Developer Mode (`--dev`) lets
 a script be an external command in any language. See
 [docs/scripts.md](docs/scripts.md).
+
+**Coming from Postman?** `hermetic import` (or **Import…** in the app) turns
+a Postman collection and its environments, or an OpenAPI description, into
+a Bruno collection, scripts and all. See [docs/import.md](docs/import.md).
 
 **API docs when nobody wrote any**: `hermetic docs` runs your tests and
 writes an OpenAPI 3.1 file from what they sent and got back (paths and
