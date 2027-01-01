@@ -34,6 +34,11 @@ they open normally. The Windows and Linux builds are not code-signed yet:
   then *Run anyway*.
 - **Linux AppImage:** `chmod +x Hermetic_*.AppImage` and run it.
 
+Every release also has a `SHA256SUMS` file, a signed attestation for each
+download (`gh attestation verify FILE --repo ShankarOnline/hermetic`) and
+bills of materials (`*.cdx.json`): see
+[Checking a download](SECURITY.md#checking-a-download).
+
 ## The desktop app
 
 - **Request editor:** requests in a sidebar; method, URL (variables

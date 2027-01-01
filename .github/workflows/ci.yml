@@ -41,6 +41,21 @@ jobs:
       - run: cargo clippy --all-targets --locked -- --deny warnings
       - run: cargo test --locked
 
+  # What Hermetic is made of: every dependency under a licence we can
+  # ship, from crates.io only, with no known vulnerability (deny.toml).
+  deps:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: app/src-tauri/Cargo.toml
+      - uses: oven-sh/setup-bun@v2
+      - working-directory: app
+        run: bun audit --production
+
   app:
     name: Desktop app
     runs-on: ubuntu-22.04

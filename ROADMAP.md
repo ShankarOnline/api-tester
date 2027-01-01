@@ -180,8 +180,11 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 
 ## Now: v0.9 and v1.0
 
-- [ ] Security: a CycloneDX SBOM with each release, `cargo deny` and
-      `cargo audit` in CI, signed Windows builds, checksums for every download
+- [x] **Supply chain**: every dependency checked in CI for known
+      vulnerabilities, its licence and where it comes from (`cargo deny`,
+      `bun audit`), and again every week; with each release, CycloneDX
+      SBOMs, `SHA256SUMS` and a signed attestation for every download
+- [ ] Signed Windows builds (needs a code-signing certificate)
 - [ ] Nix packaging for the desktop app (crane + bun2nix)
 - [ ] **v1.0**: file formats stable, with a promise not to break them
 - [ ] After 1.0: gRPC requests (they need the service's `.proto` files or

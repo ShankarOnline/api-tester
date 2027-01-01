@@ -1,0 +1,88 @@
+name: Release extras
+
+# What goes beside a release's downloads so they can be checked:
+#
+# - a bill of materials (CycloneDX SBOM) for the CLI, for the app's Rust
+#   crates and for the JavaScript packages bundled into the app;
+# - SHA256SUMS, a checksum for every file;
+# - an attestation for each file: GitHub signs a statement that a run of
+#   this workflow, in this repository, published a file with that
+#   checksum (`gh attestation verify FILE -R ShankarOnline/hermetic`).
+#
+# Runs by itself when the Release workflow has built a tag, and by hand
+# for a tag that is already released.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag, like v1.0.0
+        required: true
+
+permissions:
+  contents: write      # add files to the release
+  id-token: write      # sign the attestations
+  attestations: write  # store them
+
+jobs:
+  extras:
+    name: SBOM, checksums and attestations
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check the tag
+        run: |
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) echo "Release $TAG" ;;
+            *) echo "::error::not a release tag: $TAG"; exit 1 ;;
+          esac
+
+      # The release's own source, for what it is made of...
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      # ...and this workflow's scripts, from the branch it runs on.
+      - uses: actions/checkout@v5
+        with:
+          path: .tools
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+      - uses: oven-sh/setup-bun@v2
+      - run: cargo install cargo-cyclonedx --locked
+
+      - name: Bills of materials
+        run: |
+          mkdir sbom
+          sbom() { cargo cyclonedx --format json --spec-version 1.5 --target all --no-build-deps --override-filename "$1"; }
+          sbom "hermetic-cli-$TAG.cdx"
+          mv "hermetic-cli-$TAG.cdx.json" sbom/
+          (cd app/src-tauri && sbom "hermetic-app-$TAG.cdx")
+          mv "app/src-tauri/hermetic-app-$TAG.cdx.json" sbom/
+          bun .tools/.github/scripts/sbom-js.ts app/bun.lock "${TAG#v}" > "sbom/hermetic-app-js-$TAG.cdx.json"
+          ls -l sbom
+
+      - name: Checksums
+        run: |
+          gh release download "$TAG" --dir dist
+          # From an earlier run of this workflow for the same tag.
+          rm -f dist/SHA256SUMS dist/*.cdx.json
+          cp sbom/* dist/
+          (cd dist && sha256sum -- * > ../SHA256SUMS)
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -ge 18
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: SHA256SUMS
+
+      - name: Add them to the release
+        run: gh release upload "$TAG" SHA256SUMS sbom/* --clobber

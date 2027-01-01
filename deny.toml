@@ -1,0 +1,65 @@
+# What Hermetic's dependencies must be, checked in CI with cargo-deny
+# (https://embarkstudios.github.io/cargo-deny/) for both crates: the CLI
+# and engine here, and the desktop app in app/src-tauri.
+#
+#   cargo deny check
+#   cargo deny --manifest-path app/src-tauri/Cargo.toml check
+
+[graph]
+# The systems Hermetic is released for.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+all-features = true
+
+# Known vulnerabilities and unmaintained crates, from the RustSec
+# advisory database (the one `cargo audit` reads).
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+# Hermetic is Apache-2.0. Every dependency must be under a licence that
+# lets it be shipped inside it: permissive ones, and MPL-2.0 (copyleft
+# for its own files only, which we use unchanged).
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# The list covers both crates; neither uses every licence on it.
+unused-allowed-license = "allow"
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "MIT-0",
+    "0BSD",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unlicense",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+]
+
+[bans]
+# Two versions of one crate make the program bigger, not wrong.
+multiple-versions = "allow"
+wildcards = "deny"
+# The app uses the engine from this repository, by path.
+allow-wildcard-paths = true
+
+# Code comes from crates.io and nowhere else: no git dependencies, no
+# other registries.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
