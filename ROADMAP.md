@@ -116,7 +116,7 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       docusaurus-plugin-openapi-docs at `openapi.yaml`), and API docs from
       the desktop app
 
-## Now: v0.5, runs you can trust in CI
+## v0.5, runs you can trust in CI (released)
 
 - [x] **Reports**: `hermetic test --report report.html`, one
       self-contained page to attach to a CI run or a pull request, and

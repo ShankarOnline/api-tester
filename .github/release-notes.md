@@ -1,16 +1,21 @@
 A preview of **Hermetic**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Formats may still change; feedback is welcome.
 
-**New in 0.4: scripts, and API docs from your tests.**
+**New in 0.5: runs you can trust in CI, more auth, and the app as a desktop app.**
 
-- **Scripts** run before a request and after its response, as written for **Bruno** (`bru`, `req`, `res`, `test`, `expect`), **Postman** (`pm`) or the **JetBrains HTTP Client** (`client`, `response`), in `.bru`, OpenCollection YAML, `.http` and `.toml` files. Collection and folder scripts run around each request's own, as in Bruno. Edit them in the app's Script and Tests tabs; `console.log` output shows under Checks. See [docs/scripts.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/scripts.md).
-- **Safe Mode by default**: scripts run in a sandbox (QuickJS, built in) with no files, network or processes, and time and memory limits. **Developer Mode** (`hermetic test --dev`, or the switch under a collection in the app) lets a `#!python3`, `#!node` or other `#!` script run as an external command. A repository can't turn it on for itself.
-- **`hermetic docs`** runs your tests and writes an **OpenAPI 3.1** file from what they sent and got back: paths and parameters, JSON schemas merged across responses, status codes, auth schemes and webhooks, with secrets redacted from examples. Hand edits are kept on the next run (a three-way merge). `--html` writes one page that shows it with Redoc. See [docs/api-docs.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/api-docs.md).
+- **Reports**: `hermetic test --report report.html` writes one self-contained page of the run (every request and response, secrets hidden), and `--junit results.xml` a JUnit file for CI. See [docs/ci.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/ci.md).
+- **Contracts**: `hermetic test --contract openapi.yaml` checks each response against your API's OpenAPI description: a documented path, method, status and content type, and a body that fits its schema.
+- **Import** from Postman (collections v2.0 and v2.1, and environments) and OpenAPI 3 into a Bruno collection, with `hermetic import` or **Import…** in the app. See [docs/import.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/import.md).
+- **More auth**: Digest, OAuth 2 (client credentials and password; the token fetched once a run) and AWS Signature v4, in Bruno and OpenCollection files and the app's Auth tabs. See [docs/auth.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/auth.md).
+- **Editor**: a new screen to edit any file with syntax highlighting (HTML, JavaScript, TypeScript, Rust, Markdown, JSON, YAML, TOML, CSS and about a hundred more), with tabs, find and replace, and line endings kept. Open files with Ctrl+O or drop them on the window.
+- **Menus**: File, Edit, View and Help, Help links to the docs, and an About box.
+
+**Also in 0.4:** scripts (Bruno, Postman and JetBrains styles, sandboxed by default) and `hermetic docs`, which writes an OpenAPI 3.1 file from what your tests saw.
 
 **Also in 0.3:** collections in four native formats (Bruno `.bru`, OpenCollection YAML, `.http` files and Hermetic's `.toml`), run from the CLI and opened, edited and saved in the app's Collections screen, changing only what you edit.
 
-**Desktop app:** open and edit collections, edit and send requests, catch webhooks on your machine and inspect them, save them as fixtures, replay them (as recorded or re-signed for Stripe, GitHub or Shopify), open folders of fixtures, and run test files in an environment with live results.
+**Desktop app:** open, import and edit collections, edit any file, edit and send requests, catch webhooks on your machine and inspect them, save them as fixtures, replay them (as recorded or re-signed for Stripe, GitHub or Shopify), open folders of fixtures, and run test files in an environment with live results.
 
-**CLI:** `send`, `test` (`--dev`), `docs`, `catch` (`--record`) and `replay` (`--sign`). See the [README](https://github.com/ShankarOnline/hermetic#readme) and `samples/`.
+**CLI:** `send`, `test` (`--dev`, `--report`, `--junit`, `--contract`), `docs`, `import`, `catch` (`--record`) and `replay` (`--sign`). See the [README](https://github.com/ShankarOnline/hermetic#readme) and `samples/`.
 
 ### Which file?
 
