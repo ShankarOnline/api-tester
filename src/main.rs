@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
 use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
 
-use hermetic::{catcher, fixture, runner, signature, vars};
+use hermetic::{catcher, fixture, openapi, runner, signature, vars};
 
 /// A hermetic API testing tool.
 #[derive(Parser)]
@@ -29,6 +29,27 @@ enum Command {
     Catch(CatchArgs),
     /// Send recorded webhooks (from `catch --record`) to a URL again.
     Replay(ReplayArgs),
+    /// Run tests and write API docs (OpenAPI 3.1) from what they sent and
+    /// got back. Hand edits to the file are kept on the next run.
+    Docs(DocsArgs),
+}
+
+#[derive(Args)]
+struct DocsArgs {
+    #[command(flatten)]
+    run: TestArgs,
+
+    /// Where to write the OpenAPI document (.yaml, or .json).
+    #[arg(short, long, default_value = "openapi.yaml", value_name = "FILE")]
+    out: PathBuf,
+
+    /// Also write one HTML page that shows the docs (with Redoc).
+    #[arg(long, value_name = "FILE")]
+    html: Option<PathBuf>,
+
+    /// The API's name (info.title); the collection's folder name if not given.
+    #[arg(long)]
+    title: Option<String>,
 }
 
 #[derive(Args)]
@@ -151,6 +172,7 @@ async fn main() -> Result<ExitCode> {
             }
         }),
         Command::Catch(args) => catch(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Docs(args) => docs(args).await,
         Command::Replay(args) => replay(args).await,
     };
     match result {
@@ -164,6 +186,58 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<io::Error>()
         .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+}
+
+/// `hermetic docs`: runs the tests, then describes what they saw.
+async fn docs(args: DocsArgs) -> Result<ExitCode> {
+    let run = args.run;
+    let (tally, seen) = runner::run_files_seeing(
+        &run.files,
+        run.env.as_deref(),
+        &run.vars.into_iter().collect(),
+        Duration::from_secs(run.timeout),
+        run.dev,
+    )
+    .await?;
+    if seen.is_empty() {
+        anyhow::bail!("no request got a response, so there is nothing to describe");
+    }
+    let title = args
+        .title
+        .unwrap_or_else(|| openapi::title_for(&run.files[0]));
+    let written = openapi::write(&args.out, &seen, &title)?;
+    let mut out = io::stdout();
+    writeln!(
+        out,
+        "\nWrote {}: {} paths, {} operations, from {} responses{}",
+        args.out.display(),
+        written.paths,
+        written.operations,
+        seen.len(),
+        if written.merged {
+            " (hand edits kept)"
+        } else {
+            ""
+        }
+    )?;
+    writeln!(
+        out,
+        "Commit {} with it: the next run uses it to tell your edits from generated text.",
+        written.record.display()
+    )?;
+    if let Some(page) = &args.html {
+        std::fs::write(page, openapi::html(&written.doc))
+            .with_context(|| format!("could not write {}", page.display()))?;
+        writeln!(out, "Wrote {} (open it in a browser)", page.display())?;
+    }
+    if tally.failed > 0 {
+        writeln!(
+            out,
+            "{} tests failed; their responses are in the docs too.",
+            tally.failed
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn catch(args: CatchArgs) -> Result<()> {

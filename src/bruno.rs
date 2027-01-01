@@ -292,7 +292,13 @@ pub struct Node {
 
 /// The collection's folders and requests, in run order.
 pub fn tree(root: &Path) -> Result<Node> {
-    let label = std::fs::read_to_string(root.join(MARKER))
+    folder_node(root, root, name(root))
+}
+
+/// The collection's name: from `bruno.json` or `opencollection.yml`, or
+/// its folder's name.
+pub fn name(root: &Path) -> String {
+    std::fs::read_to_string(root.join(MARKER))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v.get("name").and_then(Value::as_str).map(String::from))
@@ -306,8 +312,7 @@ pub fn tree(root: &Path) -> Result<Node> {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned()
-        });
-    folder_node(root, root, label)
+        })
 }
 
 fn folder_node(root: &Path, dir: &Path, name: String) -> Result<Node> {

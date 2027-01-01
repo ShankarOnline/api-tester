@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use crate::assert::Expr;
 use crate::catcher::{self, Captured};
 use crate::check::{Response, check};
+use crate::openapi::{Seen, SeenWebhook};
 use crate::script::{self, Phase, ScriptRequest, ScriptResponse};
 use crate::signature;
 use crate::testfile::{CATCHER_VAR, TestCase, TestFile, Webhook};
@@ -40,6 +41,10 @@ pub struct TestResult {
     /// What its scripts printed (console.log).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub logs: Vec<String>,
+    /// The request and response, for `hermetic docs`; None if nothing
+    /// came back.
+    #[serde(skip)]
+    pub seen: Option<Box<Seen>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -72,6 +77,19 @@ pub async fn run_files(
     timeout: Duration,
     developer: bool,
 ) -> Result<bool> {
+    let (tally, _) = run_files_seeing(paths, env, cli_vars, timeout, developer).await?;
+    Ok(tally.failed == 0)
+}
+
+/// Like [`run_files`], and also hands back every request that got a
+/// response, with the response (for `hermetic docs`).
+pub async fn run_files_seeing(
+    paths: &[PathBuf],
+    env: Option<&str>,
+    cli_vars: &Vars,
+    timeout: Duration,
+    developer: bool,
+) -> Result<(Tally, Vec<Seen>)> {
     // Load and check every file first, so a mistake in one fails before
     // any request is sent.
     let files = paths
@@ -95,13 +113,18 @@ pub async fn run_files(
     let client = Client::builder().timeout(timeout).build()?;
     let mut out = io::stdout();
     let mut total = Tally::default();
+    let mut seen = Vec::new();
 
     for (path, file, overrides) in &files {
         writeln!(out, "{}", path.display())?;
         for note in &file.notes {
             writeln!(out, "  ! {note}")?;
         }
-        let tally = run_file(&client, file, overrides, &mut out).await?;
+        let tally = run_file_with(&client, file, overrides, |result| {
+            seen.extend(result.seen.as_deref().cloned());
+            print_result(&mut out, result)
+        })
+        .await?;
         total.passed += tally.passed;
         total.failed += tally.failed;
         total.skipped += tally.skipped;
@@ -115,10 +138,11 @@ pub async fn run_files(
         total.failed,
         total.skipped
     )?;
-    Ok(total.failed == 0)
+    Ok((total, seen))
 }
 
 /// Runs one file's tests, printing each result the way `hermetic test` does.
+#[cfg(test)]
 async fn run_file(
     client: &Client,
     file: &TestFile,
@@ -205,6 +229,7 @@ pub async fn run_file_with(
                     why,
                 },
                 logs: Vec::new(),
+                seen: None,
             })?;
             unavailable.extend(case.saves().cloned());
             continue;
@@ -227,6 +252,7 @@ pub async fn run_file_with(
                     why: Some(why),
                 },
                 logs: ran.logs,
+                seen: None,
             })?;
             continue;
         }
@@ -248,6 +274,7 @@ pub async fn run_file_with(
             name: case.name.clone(),
             outcome,
             logs: ran.logs,
+            seen: ran.seen.map(Box::new),
         })?;
     }
     Ok(tally)
@@ -265,6 +292,8 @@ struct Ran {
     logs: Vec<String>,
     /// A script skipped it (`bru.runner.skipRequest()`).
     skipped: Option<String>,
+    /// The request and response, if one came back.
+    seen: Option<Seen>,
 }
 
 /// Runs one test: its pre-request scripts, the request, the checks, then
@@ -315,16 +344,31 @@ async fn run_case(
     };
     let ms = started.elapsed().as_millis() as u64;
     ran.failures = checks(&rendered, &response);
+    let mut seen_webhook = None;
     if let Some(webhook) = &rendered.webhook {
         match catcher {
-            Some(c) => ran
-                .failures
-                .extend(wait_for_webhook(&mut c.requests, webhook).await),
+            Some(c) => {
+                let (failures, got) = wait_for_webhook(&mut c.requests, webhook).await;
+                ran.failures.extend(failures);
+                seen_webhook = got;
+            }
             None => ran
                 .failures
                 .push("webhook: no catcher is running".to_string()),
         }
     }
+    ran.seen = Some(Seen {
+        name: case.name.clone(),
+        template: case.url.clone(),
+        method: sent.method.clone(),
+        url: sent.url.clone(),
+        request_headers: sent.headers.clone(),
+        request_body: sent.body.clone(),
+        status: response.status,
+        response_headers: header_pairs(&response.headers),
+        response_body: response.body.clone(),
+        webhook: seen_webhook,
+    });
     post_response(&case, &sent, &response, ms, &mut vars, &mut ran);
     match save(&rendered, &response) {
         Ok(saved) => ran.saved = saved,
@@ -511,10 +555,12 @@ fn checks(case: &TestCase, response: &Response) -> Vec<String> {
 /// Waits for the webhook a test expects, then checks it. Others that arrive
 /// meanwhile are ignored, but named if it never comes: a wrong path or method
 /// is the usual reason.
+/// Waits for the webhook a test expects and checks it. Also hands back
+/// the webhook that arrived, for `hermetic docs`.
 async fn wait_for_webhook(
     requests: &mut mpsc::Receiver<Captured>,
     webhook: &Webhook,
-) -> Vec<String> {
+) -> (Vec<String>, Option<SeenWebhook>) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs_f64(webhook.within);
     let mut ignored = Vec::new();
     loop {
@@ -542,13 +588,20 @@ async fn wait_for_webhook(
                 };
                 let mut failures = check(&webhook.expect(), &response);
                 failures.extend(signature_failure.map(|e| format!("signature: {e}")));
-                return failures
+                let seen = SeenWebhook {
+                    method: got.method.to_string(),
+                    path: got.uri.path().to_string(),
+                    headers: header_pairs(&response.headers),
+                    body: response.body,
+                };
+                let failures = failures
                     .into_iter()
                     .map(|failure| format!("webhook {failure}"))
                     .collect();
+                return (failures, Some(seen));
             }
             Ok(Some(got)) => ignored.push(format!("{} {}", got.method, got.uri.path())),
-            Ok(None) => return vec!["webhook: the catcher stopped".to_string()],
+            Ok(None) => return (vec!["webhook: the catcher stopped".to_string()], None),
             Err(_elapsed) => {
                 let mut failure = format!(
                     "webhook: no {} arrived within {}s",
@@ -564,7 +617,7 @@ async fn wait_for_webhook(
                     }
                     failure.push(')');
                 }
-                return vec![failure];
+                return (vec![failure], None);
             }
         }
     }

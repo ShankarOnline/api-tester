@@ -62,6 +62,7 @@ hermetic test api/*.toml --env staging              # ... in an environment
 hermetic catch --port 7878 --record fixtures/       # catch (and save) webhooks
 hermetic replay fixtures/*.toml --to http://localhost:3000/webhooks \
   --sign stripe --secret-env STRIPE_WEBHOOK_SECRET    # send them again, re-signed
+hermetic docs api/ --html api.html                  # API docs from the tests
 ```
 
 A test file is a list of requests and what to expect back:
@@ -120,6 +121,12 @@ JetBrains HTTP Client (`client`), in any of the formats. They run in a
 sandbox with no files, network or processes; Developer Mode (`--dev`) lets
 a script be an external command in any language. See
 [docs/scripts.md](docs/scripts.md).
+
+**API docs when nobody wrote any**: `hermetic docs` runs your tests and
+writes an OpenAPI 3.1 file from what they sent and got back (paths and
+parameters, JSON schemas merged across responses, status codes, auth,
+webhooks), plus an HTML page to publish. Hand edits to the file are kept
+on the next run. See [docs/api-docs.md](docs/api-docs.md).
 
 **Hermetic's own `.toml` test files** make a collection too: put a
 `hermetic.toml` at the top of a folder (and `folder.toml` in subfolders) for

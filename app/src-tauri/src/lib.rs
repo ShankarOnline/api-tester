@@ -1430,6 +1430,7 @@ mod tests {
                 failures: vec!["status: expected 200, got 500".into()],
             },
             logs: Vec::new(),
+            seen: None,
         };
         let json = serde_json::to_value(FileResult {
             path: "a.toml",

@@ -103,14 +103,18 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       Mode (`--dev`, or the app's switch, remembered per collection on this
       computer) is needed for external commands
 - [ ] Rhai scripts and no-code steps
-- [ ] **API docs when the developer wrote none**: infer an OpenAPI 3.1 spec
+- [x] **API docs when the developer wrote none**: infer an OpenAPI 3.1 spec
       (Swagger / FastAPI style) from the requests Hermetic sends and the
       responses it sees: paths with parameters (`/users/{id}`), methods,
       query and headers, request and response JSON schemas merged across
-      responses, examples, status codes, auth and webhooks.
-      `hermetic docs` writes `openapi.yaml` into the repo (reviewed like
-      code; hand edits kept on the next run) and publishes it as one HTML
-      page with Redocly, or as a Docusaurus site
+      responses, examples (secrets redacted), status codes, auth and
+      webhooks. `hermetic docs` writes `openapi.yaml` into the repo
+      (reviewed like code; hand edits kept on the next run by a three-way
+      merge) and `--html` publishes it as one page with Redoc. See
+      [docs/api-docs.md](docs/api-docs.md).
+- [ ] A Docusaurus site of its own (today: point
+      docusaurus-plugin-openapi-docs at `openapi.yaml`), and API docs from
+      the desktop app
 
 ## Then: v0.5 to v1.0
 

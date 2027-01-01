@@ -13,6 +13,7 @@ pub mod edit;
 pub mod fixture;
 pub mod http_edit;
 pub mod http_file;
+pub mod openapi;
 pub mod opencollection;
 pub mod runner;
 pub mod script;
