@@ -154,7 +154,9 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 - [x] **Importers** for Insomnia (v4, v5), Hoppscotch (collections and
       environments) and HAR files; Insomnia's scripts run as they are. See
       [docs/import.md](docs/import.md).
-- [ ] OAuth 2's browser grants (authorization code, PKCE)
+- [x] **OAuth 2 sign-in in the browser**: the authorization code grant,
+      with PKCE; tokens kept in the user's cache folder and refreshed. See
+      [docs/auth.md](docs/auth.md#signing-in-in-the-browser).
 - [ ] **Secrets never land in git**: the OS keychain and a git-ignored local
       secrets file, with a warning before a secret-looking value is saved
 

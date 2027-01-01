@@ -34,8 +34,11 @@ the collection in `{"collection": ...}`):
   (text fields; file fields are listed as not imported), and GraphQL with
   its variables.
 - **Auth** on the collection, a folder or a request: Bearer, Basic, API
-  key, Digest, AWS Signature and OAuth 2 (client credentials and password
-  grants run; others are imported and listed).
+  key, Digest, AWS Signature and OAuth 2 (authorization code, with or
+  without PKCE, client credentials and password grants run; others are
+  imported and listed). A sign-in callback that isn't on this machine,
+  like Postman's own, becomes `http://127.0.0.1:7777/callback`, to
+  register with the provider.
 - **Scripts**: pre-request scripts and tests are kept as they are. Hermetic
   runs `pm.*` scripts itself ([scripts.md](scripts.md)), so they don't need
   translating.

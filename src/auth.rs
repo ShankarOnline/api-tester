@@ -1,6 +1,7 @@
 //! Auth that takes more than a header: HTTP Digest (answering the server's
-//! challenge), OAuth 2 (fetching a token first: client credentials and
-//! password grants) and AWS Signature Version 4 (signing the request).
+//! challenge), OAuth 2 (fetching a token first: client credentials,
+//! password, and authorization code with PKCE, signing in in the browser)
+//! and AWS Signature Version 4 (signing the request).
 //!
 //! Bearer, Basic and API keys are plain headers or query parameters, set
 //! where a test is loaded. These three are done as the request is sent:
@@ -24,14 +25,23 @@ use crate::runner::Prepared;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Auth {
     Digest { username: String, password: String },
-    OAuth2(OAuth2),
+    OAuth2(Box<OAuth2>),
     AwsV4(AwsV4),
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OAuth2 {
-    /// client_credentials or password.
+    /// client_credentials, password or authorization_code.
     pub grant_type: String,
+    /// authorization_code: where the browser signs in.
+    pub authorization_url: String,
+    /// authorization_code: where the browser comes back to, on this
+    /// machine (`http://127.0.0.1:PORT/...`); Hermetic listens there.
+    pub callback_url: String,
+    /// authorization_code: a fixed state; a random one if empty.
+    pub state: String,
+    /// authorization_code: "true" to use PKCE (S256).
+    pub pkce: String,
     pub access_token_url: String,
     pub client_id: String,
     pub client_secret: String,
@@ -65,8 +75,12 @@ impl Auth {
                 username: get("username"),
                 password: get("password"),
             },
-            "oauth2" => Auth::OAuth2(OAuth2 {
+            "oauth2" => Auth::OAuth2(Box::new(OAuth2 {
                 grant_type: get("grant_type"),
+                authorization_url: get("authorization_url"),
+                callback_url: get("callback_url"),
+                state: get("state"),
+                pkce: get("pkce"),
                 access_token_url: get("access_token_url"),
                 client_id: get("client_id"),
                 client_secret: get("client_secret"),
@@ -76,7 +90,7 @@ impl Auth {
                 credentials_placement: get("credentials_placement"),
                 token_placement: get("token_placement"),
                 token_header_prefix: get("token_header_prefix"),
-            }),
+            })),
             "awsv4" => Auth::AwsV4(AwsV4 {
                 access_key_id: get("accessKeyId"),
                 secret_access_key: get("secretAccessKey"),
@@ -94,6 +108,9 @@ impl Auth {
             Auth::Digest { username, password } => vec![username, password],
             Auth::OAuth2(o) => vec![
                 &mut o.grant_type,
+                &mut o.authorization_url,
+                &mut o.callback_url,
+                &mut o.state,
                 &mut o.access_token_url,
                 &mut o.client_id,
                 &mut o.client_secret,
@@ -166,9 +183,12 @@ async fn token(client: &Client, o: &OAuth2) -> Result<String> {
     } else {
         o.grant_type.as_str()
     };
-    if !matches!(grant, "client_credentials" | "password") {
+    if !matches!(
+        grant,
+        "client_credentials" | "password" | "authorization_code"
+    ) {
         anyhow::bail!(
-            "oauth2: the {grant} grant needs a browser, which Hermetic doesn't run yet: use client_credentials or password"
+            "oauth2: the {grant} grant isn't supported: use authorization_code, client_credentials or password"
         );
     }
     if o.access_token_url.is_empty() {
@@ -177,29 +197,70 @@ async fn token(client: &Client, o: &OAuth2) -> Result<String> {
     // Secrets count too (hashed): a changed secret must fetch a new token.
     let secrets = sha256_hex(&format!("{}\n{}", o.client_secret, o.password));
     let key = format!(
-        "{}\n{grant}\n{}\n{}\n{}\n{secrets}",
-        o.access_token_url, o.client_id, o.username, o.scope
+        "{}\n{grant}\n{}\n{}\n{}\n{}\n{secrets}",
+        o.access_token_url, o.authorization_url, o.client_id, o.username, o.scope
     );
     if let Some((token, until)) = TOKENS.lock().expect("token cache").get(&key)
         && until.is_none_or(|u| Instant::now() < u)
     {
         return Ok(token.clone());
     }
-    let mut form: Vec<(&str, &str)> = vec![("grant_type", grant)];
-    if grant == "password" {
-        form.push(("username", &o.username));
-        form.push(("password", &o.password));
-    }
-    if !o.scope.is_empty() {
-        form.push(("scope", &o.scope));
-    }
+    let answer = if grant == "authorization_code" {
+        signed_in(client, o, &key).await?
+    } else {
+        let mut form = vec![("grant_type", grant.to_string())];
+        if grant == "password" {
+            form.push(("username", o.username.clone()));
+            form.push(("password", o.password.clone()));
+        }
+        if !o.scope.is_empty() {
+            form.push(("scope", o.scope.clone()));
+        }
+        post_token(client, o, form).await?
+    };
+    let token = answer.access_token.clone();
+    // A little early, so a token doesn't run out mid-request.
+    let until = answer
+        .expires_at
+        .map(|at| Instant::now() + Duration::from_secs(at.saturating_sub(unix_now() + 10)));
+    TOKENS
+        .lock()
+        .expect("token cache")
+        .insert(key, (token.clone(), until));
+    Ok(token)
+}
+
+/// What a token URL answered.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Answer {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    /// Seconds since 1970 when it runs out, if the server said.
+    #[serde(default)]
+    expires_at: Option<u64>,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Forgets the tokens fetched in this process (saved ones stay).
+pub fn forget_tokens() {
+    TOKENS.lock().expect("token cache").clear();
+}
+
+/// Asks the token URL, with the client's id and secret as `o` says.
+async fn post_token(client: &Client, o: &OAuth2, mut form: Vec<(&str, String)>) -> Result<Answer> {
     let mut request = client.post(&o.access_token_url);
     if o.credentials_placement == "basic_auth_header" {
         request = request.basic_auth(&o.client_id, Some(&o.client_secret));
     } else {
-        form.push(("client_id", &o.client_id));
+        form.push(("client_id", o.client_id.clone()));
         if !o.client_secret.is_empty() {
-            form.push(("client_secret", &o.client_secret));
+            form.push(("client_secret", o.client_secret.clone()));
         }
     }
     // Built here, so the serializer (not Send) is gone before the await.
@@ -225,19 +286,286 @@ async fn token(client: &Client, o: &OAuth2) -> Result<String> {
     }
     let json: serde_json::Value = serde_json::from_str(&text)
         .with_context(|| format!("oauth2: {} didn't answer with JSON", o.access_token_url))?;
-    let token = json["access_token"]
+    let access_token = json["access_token"]
         .as_str()
         .with_context(|| format!("oauth2: {} gave no access_token", o.access_token_url))?
         .to_string();
-    // A little early, so a token doesn't run out mid-request.
-    let until = json["expires_in"]
-        .as_u64()
-        .map(|s| Instant::now() + Duration::from_secs(s.saturating_sub(10)));
-    TOKENS
-        .lock()
-        .expect("token cache")
-        .insert(key, (token.clone(), until));
-    Ok(token)
+    Ok(Answer {
+        access_token,
+        refresh_token: json["refresh_token"].as_str().map(str::to_string),
+        expires_at: json["expires_in"].as_u64().map(|s| unix_now() + s),
+    })
+}
+
+// -------------------------------------------- OAuth 2: signing in (browser)
+
+/// The authorization code grant: a token saved from an earlier run, or
+/// refreshed, or else signing in in the browser. Tokens from it are kept
+/// in [`token_file`] (the user's cache folder, never the collection), so a
+/// run doesn't ask to sign in each time.
+async fn signed_in(client: &Client, o: &OAuth2, key: &str) -> Result<Answer> {
+    let id = sha256_hex(key);
+    let saved = saved_tokens().remove(&id);
+    if let Some(s) = &saved
+        && s.expires_at.is_none_or(|at| unix_now() + 10 < at)
+    {
+        return Ok(s.clone());
+    }
+    if let Some(refresh) = saved.and_then(|s| s.refresh_token) {
+        let form = vec![
+            ("grant_type", "refresh_token".to_string()),
+            ("refresh_token", refresh.clone()),
+        ];
+        if let Ok(mut answer) = post_token(client, o, form).await {
+            // A server may keep the same refresh token.
+            answer.refresh_token = answer.refresh_token.or(Some(refresh));
+            save_token(&id, &answer);
+            return Ok(answer);
+        }
+    }
+    let answer = sign_in(client, o).await?;
+    save_token(&id, &answer);
+    Ok(answer)
+}
+
+/// Opens the browser at the sign-in page, waits for it to come back to the
+/// callback URL, and trades the code for a token.
+async fn sign_in(client: &Client, o: &OAuth2) -> Result<Answer> {
+    let opener = *OPEN_BROWSER.lock().expect("browser");
+    if opener.is_none() && std::env::var_os("CI").is_some() {
+        anyhow::bail!(
+            "oauth2: the authorization_code grant signs in in a browser, which CI doesn't have: use client_credentials or password there"
+        );
+    }
+    if o.authorization_url.is_empty() {
+        anyhow::bail!("oauth2: no authorization_url to sign in at");
+    }
+    let callback = url::Url::parse(&o.callback_url).with_context(|| {
+        format!(
+            "oauth2: callback_url {:?} isn't a URL (use one on this machine, like http://127.0.0.1:7777/callback)",
+            o.callback_url
+        )
+    })?;
+    let local = matches!(
+        callback.host_str(),
+        Some("localhost" | "127.0.0.1" | "[::1]")
+    );
+    if callback.scheme() != "http" || !local {
+        anyhow::bail!(
+            "oauth2: callback_url must be on this machine, like http://127.0.0.1:7777/callback, for Hermetic to catch the sign-in (got {})",
+            o.callback_url
+        );
+    }
+    let port = callback.port_or_known_default().unwrap_or(80);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .with_context(|| format!("oauth2: couldn't listen on port {port} for the sign-in"))?;
+    let state = if o.state.is_empty() {
+        hex::encode(rand::random::<[u8; 16]>())
+    } else {
+        o.state.clone()
+    };
+    let verifier = pkce_verifier();
+    let pkce = o.pkce == "true";
+    let mut at = url::Url::parse(&o.authorization_url).with_context(|| {
+        format!(
+            "oauth2: authorization_url {:?} isn't a URL",
+            o.authorization_url
+        )
+    })?;
+    {
+        let mut q = at.query_pairs_mut();
+        q.append_pair("response_type", "code")
+            .append_pair("client_id", &o.client_id)
+            .append_pair("redirect_uri", &o.callback_url)
+            .append_pair("state", &state);
+        if !o.scope.is_empty() {
+            q.append_pair("scope", &o.scope);
+        }
+        if pkce {
+            q.append_pair("code_challenge", &pkce_challenge(&verifier))
+                .append_pair("code_challenge_method", "S256");
+        }
+    }
+    eprintln!("oauth2: sign in in the browser (if it doesn't open, go to {at})");
+    if let Err(e) = opener.unwrap_or(open_browser)(at.as_str()) {
+        eprintln!("oauth2: couldn't open the browser: {e}");
+    }
+    let params = tokio::time::timeout(
+        Duration::from_secs(300),
+        wait_for_callback(&listener, callback.path()),
+    )
+    .await
+    .context("oauth2: no sign-in after 5 minutes")??;
+    let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    if let Some(error) = get("error") {
+        let why = get("error_description").unwrap_or_default();
+        anyhow::bail!("oauth2: signing in failed: {error} {why}");
+    }
+    if get("state").as_deref() != Some(state.as_str()) {
+        anyhow::bail!("oauth2: the sign-in came back with the wrong state: try again");
+    }
+    let code = get("code").context("oauth2: the sign-in came back with no code")?;
+    let mut form = vec![
+        ("grant_type", "authorization_code".to_string()),
+        ("code", code),
+        ("redirect_uri", o.callback_url.clone()),
+    ];
+    if pkce {
+        form.push(("code_verifier", verifier));
+    }
+    post_token(client, o, form).await
+}
+
+/// Answers requests on the callback port until one comes to `path`, and
+/// gives its query.
+async fn wait_for_callback(
+    listener: &tokio::net::TcpListener,
+    path: &str,
+) -> Result<Vec<(String, String)>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let mut head = Vec::new();
+        let mut buf = [0u8; 2048];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 * 1024 {
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            head.extend_from_slice(&buf[..n]);
+        }
+        let head = String::from_utf8_lossy(&head);
+        let target = head.split_whitespace().nth(1).unwrap_or("/");
+        let Ok(url) = url::Url::parse(&format!("http://localhost{target}")) else {
+            continue;
+        };
+        if url.path() != path {
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+            continue;
+        }
+        let params: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let ok = params.iter().any(|(k, _)| k == "code");
+        let page = format!(
+            "<!doctype html><meta charset=utf-8><title>Hermetic</title><body style=\"font:16px system-ui;margin:3em\"><h1>{}</h1><p>You can close this tab and go back to Hermetic.</p>",
+            if ok {
+                "Signed in"
+            } else {
+                "Signing in didn't work"
+            }
+        );
+        let _ = stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                    page.len()
+                )
+                .as_bytes(),
+            )
+            .await;
+        return Ok(params);
+    }
+}
+
+/// A PKCE code verifier: 43 characters, from RFC 7636's alphabet.
+fn pkce_verifier() -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
+}
+
+/// The S256 challenge for a verifier.
+fn pkce_challenge(verifier: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+type Opener = fn(&str) -> std::io::Result<()>;
+
+/// Set by tests, which answer the sign-in themselves; otherwise the
+/// browser opens.
+pub(crate) static OPEN_BROWSER: Mutex<Option<Opener>> = Mutex::new(None);
+
+fn open_browser(url: &str) -> std::io::Result<()> {
+    let mut command = if cfg!(windows) {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
+/// Where signed-in tokens are kept: the user's cache folder
+/// (`~/.cache/hermetic/oauth2-tokens.json` on Linux, the Caches folder on
+/// macOS, `%LOCALAPPDATA%\hermetic` on Windows). Delete it to sign out.
+pub fn token_file() -> Option<std::path::PathBuf> {
+    if let Some(p) = TOKEN_FILE.lock().expect("token file").clone() {
+        return Some(p);
+    }
+    let home = || std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let dir = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        home().map(|h| h.join("Library/Caches"))
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| home().map(|h| h.join(".cache")))
+    };
+    dir.map(|d| d.join("hermetic").join("oauth2-tokens.json"))
+}
+
+/// Set by tests, to keep out of the real cache folder.
+pub(crate) static TOKEN_FILE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn saved_tokens() -> HashMap<String, Answer> {
+    token_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Keeps a token for later runs: readable by this user only.
+fn save_token(id: &str, answer: &Answer) {
+    let Some(path) = token_file() else { return };
+    let mut all = saved_tokens();
+    all.insert(id.to_string(), answer.clone());
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&tmp).and_then(|mut f| {
+        use std::io::Write;
+        f.write_all(
+            serde_json::to_string_pretty(&all)
+                .unwrap_or_default()
+                .as_bytes(),
+        )
+    });
+    if written.is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 // ---------------------------------------------------------------- Digest

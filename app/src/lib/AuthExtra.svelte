@@ -26,8 +26,13 @@
       <select value={get("grant_type") || "client_credentials"} onchange={(e) => set("grant_type", e.currentTarget.value)}>
         <option value="client_credentials">Client credentials</option>
         <option value="password">Password</option>
+        <option value="authorization_code">Authorization code (sign in in the browser)</option>
       </select>
     </label>
+    {#if get("grant_type") === "authorization_code"}
+      <label>Authorization URL <input value={get("authorization_url")} oninput={(e) => set("authorization_url", e.currentTarget.value)} spellcheck="false" placeholder="https://auth.example.com/authorize" /></label>
+      <label>Callback URL <input value={get("callback_url")} oninput={(e) => set("callback_url", e.currentTarget.value)} spellcheck="false" placeholder="http://127.0.0.1:7777/callback" /></label>
+    {/if}
     <label>Access token URL <input value={get("access_token_url")} oninput={(e) => set("access_token_url", e.currentTarget.value)} spellcheck="false" placeholder="https://auth.example.com/oauth/token" /></label>
     <label>Client ID <input value={get("client_id")} oninput={(e) => set("client_id", e.currentTarget.value)} spellcheck="false" /></label>
     <label>Client secret <input value={get("client_secret")} oninput={(e) => set("client_secret", e.currentTarget.value)} spellcheck="false" placeholder={"{{client_secret}}"} /></label>
@@ -36,6 +41,15 @@
       <label>Password <input value={get("password")} oninput={(e) => set("password", e.currentTarget.value)} spellcheck="false" placeholder={"{{password}}"} /></label>
     {/if}
     <label>Scope <input value={get("scope")} oninput={(e) => set("scope", e.currentTarget.value)} spellcheck="false" placeholder="read write" /></label>
+    {#if get("grant_type") === "authorization_code"}
+      <label>PKCE
+        <select value={get("pkce") || "false"} onchange={(e) => set("pkce", e.currentTarget.value)}>
+          <option value="true">On (S256)</option>
+          <option value="false">Off</option>
+        </select>
+      </label>
+      <label>State <input value={get("state")} oninput={(e) => set("state", e.currentTarget.value)} spellcheck="false" placeholder="(random)" /></label>
+    {/if}
     <label>Send the client ID and secret
       <select value={get("credentials_placement") || "body"} onchange={(e) => set("credentials_placement", e.currentTarget.value)}>
         <option value="body">In the body</option>
@@ -52,7 +66,11 @@
       <label>Header prefix <input value={get("token_header_prefix")} oninput={(e) => set("token_header_prefix", e.currentTarget.value)} spellcheck="false" placeholder="Bearer" /></label>
     {/if}
   </div>
-  <p class="hint">Hermetic fetches a token before the request and keeps it until it runs out, so a run asks once.</p>
+  {#if get("grant_type") === "authorization_code"}
+    <p class="hint">The first time, the browser opens to sign in and comes back to the callback URL, where Hermetic listens (register it with the provider). The token is kept in your cache folder, not the collection, and refreshed when it runs out.</p>
+  {:else}
+    <p class="hint">Hermetic fetches a token before the request and keeps it until it runs out, so a run asks once.</p>
+  {/if}
 {:else if mode === "awsv4"}
   <div class="fields">
     <label>Access key ID <input value={get("accessKeyId")} oninput={(e) => set("accessKeyId", e.currentTarget.value)} spellcheck="false" placeholder={"{{aws_access_key_id}}"} /></label>

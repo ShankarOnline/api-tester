@@ -164,8 +164,13 @@ fn auth(value: Option<&Value>) -> (String, Option<Block>) {
                 Some(p) => ("header", text(p.get("header"))),
                 None => ("header", String::new()),
             };
-            vec![
-                Pair::new("grant_type", grant),
+            let pkce = match value.get("pkce") {
+                Some(p) if p.get("disabled") == Some(&Value::Bool(true)) => "false",
+                Some(_) => "true",
+                None => "",
+            };
+            let mut pairs = vec![
+                Pair::new("grant_type", grant.clone()),
                 Pair::new("access_token_url", at(&["accessTokenUrl"])),
                 Pair::new("username", at(&["resourceOwner", "username"])),
                 Pair::new("password", at(&["resourceOwner", "password"])),
@@ -175,7 +180,14 @@ fn auth(value: Option<&Value>) -> (String, Option<Block>) {
                 Pair::new("credentials_placement", at(&["credentials", "placement"])),
                 Pair::new("token_placement", token_placement),
                 Pair::new("token_header_prefix", prefix),
-            ]
+            ];
+            if grant == "authorization_code" {
+                pairs.push(Pair::new("authorization_url", at(&["authorizationUrl"])));
+                pairs.push(Pair::new("callback_url", at(&["callbackUrl"])));
+                pairs.push(Pair::new("state", at(&["state"])));
+                pairs.push(Pair::new("pkce", pkce));
+            }
+            pairs
         }
         // Every other mode: its plain fields as they are.
         _ => value
@@ -701,6 +713,21 @@ fn auth_value(mode: &str, rows: &[Kv], old: Option<&Value>) -> Option<Value> {
             };
             put(&mut map, "accessTokenUrl", field("access_token_url"));
             put(&mut map, "scope", field("scope"));
+            if grant == "authorization_code" {
+                put(&mut map, "authorizationUrl", field("authorization_url"));
+                put(&mut map, "callbackUrl", field("callback_url"));
+                put(&mut map, "state", field("state"));
+                let pkce = if field("pkce") == "true" {
+                    serde_json::json!({})
+                } else {
+                    serde_json::json!({ "disabled": true })
+                };
+                map.insert("pkce".into(), pkce);
+            } else {
+                for k in ["authorizationUrl", "callbackUrl", "state", "pkce"] {
+                    map.remove(k);
+                }
+            }
             let mut credentials = Map::new();
             put(&mut credentials, "clientId", field("client_id"));
             put(&mut credentials, "clientSecret", field("client_secret"));
@@ -1230,6 +1257,28 @@ docs: Makes a user.
         assert!(out.contains("clientId: app2"), "{out}");
         assert!(out.contains("header: Token"), "{out}");
         assert!(!out.contains("client_id"), "{out}");
+
+        // The authorization code grant, with PKCE.
+        let yaml = "info:\n  name: T\n  type: http\nhttp:\n  method: GET\n  url: x\n  auth:\n    type: oauth2\n    flow: authorization_code\n    authorizationUrl: https://a/authorize\n    accessTokenUrl: https://a/token\n    callbackUrl: http://127.0.0.1:7777/cb\n    credentials:\n      clientId: app\n    pkce: {}\n";
+        let bru = to_bru(yaml).unwrap();
+        let block = bru.block("auth:oauth2").unwrap();
+        assert_eq!(
+            block.get("grant_type").as_deref(),
+            Some("authorization_code")
+        );
+        assert_eq!(
+            block.get("callback_url").as_deref(),
+            Some("http://127.0.0.1:7777/cb")
+        );
+        assert_eq!(block.get("pkce").as_deref(), Some("true"));
+        let mut r = BruRequest::read(&bru, "T");
+        r.auth.iter_mut().find(|k| k.name == "pkce").unwrap().value = "false".into();
+        let out = apply(yaml, &r).unwrap().unwrap();
+        assert!(
+            out.contains("authorizationUrl: https://a/authorize"),
+            "{out}"
+        );
+        assert!(out.contains("disabled: true"), "{out}");
     }
 
     #[test]

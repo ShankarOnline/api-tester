@@ -386,33 +386,59 @@ fn postman_auth(auth: &Value, notes: &mut Vec<String>, at: &str) -> (String, Vec
             ],
         ),
         "oauth2" => {
-            let grant = match field("grant_type").as_str() {
+            let raw_grant = field("grant_type");
+            let grant = match raw_grant.as_str() {
                 "password_credentials" => "password",
                 "client_credentials" | "" => "client_credentials",
+                "authorization_code" | "authorization_code_with_pkce" => "authorization_code",
                 other => {
-                    notes.push(format!("{at}: OAuth 2 {other} grant imported, but Hermetic runs only client credentials and password grants"));
+                    notes.push(format!("{at}: OAuth 2 {other} grant imported, but Hermetic runs only the authorization code, client credentials and password grants"));
                     other
                 }
             }
             .to_string();
-            (
-                "oauth2".into(),
-                vec![
-                    kv("grant_type", &grant),
-                    kv("access_token_url", &field("accessTokenUrl")),
-                    kv("username", &field("username")),
-                    kv("password", &field("password")),
-                    kv("client_id", &field("clientId")),
-                    kv("client_secret", &field("clientSecret")),
-                    kv("scope", &field("scope")),
-                ],
-            )
+            let mut rows = vec![
+                kv("grant_type", &grant),
+                kv("access_token_url", &field("accessTokenUrl")),
+                kv("username", &field("username")),
+                kv("password", &field("password")),
+                kv("client_id", &field("clientId")),
+                kv("client_secret", &field("clientSecret")),
+                kv("scope", &field("scope")),
+            ];
+            if grant == "authorization_code" {
+                let callback = local_callback(&field("redirect_uri"), notes, at);
+                rows.push(kv("authorization_url", &field("authUrl")));
+                rows.push(kv("callback_url", &callback));
+                rows.push(kv("state", &field("state")));
+                let pkce = raw_grant == "authorization_code_with_pkce";
+                rows.push(kv("pkce", if pkce { "true" } else { "false" }));
+            }
+            ("oauth2".into(), rows)
         }
         other => {
             notes.push(format!("{at}: {other} auth isn't imported"));
             ("none".into(), Vec::new())
         }
     }
+}
+
+/// A sign-in callback Hermetic can listen on: the one given if it's on
+/// this machine, else a local one (noted, to register with the provider).
+pub(crate) fn local_callback(given: &str, notes: &mut Vec<String>, at: &str) -> String {
+    const LOCAL: &str = "http://127.0.0.1:7777/callback";
+    let local = url::Url::parse(given).is_ok_and(|u| {
+        u.scheme() == "http" && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    });
+    if local {
+        return given.to_string();
+    }
+    if !given.is_empty() {
+        notes.push(format!(
+            "{at}: the OAuth 2 callback {given} became {LOCAL}, where Hermetic catches the sign-in: register it with the provider"
+        ));
+    }
+    LOCAL.to_string()
 }
 
 fn postman_request(

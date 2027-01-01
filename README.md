@@ -132,9 +132,9 @@ sandbox with no files, network or processes; Developer Mode (`--dev`) lets
 a script be an external command in any language. See
 [docs/scripts.md](docs/scripts.md).
 
-**Auth**: Basic, Bearer, API keys, Digest, OAuth 2 (client credentials and
-password, the token fetched once a run) and AWS Signature v4, set on a
-request, folder or collection. See [docs/auth.md](docs/auth.md).
+**Auth**: Basic, Bearer, API keys, Digest, OAuth 2 (signing in in the
+browser with PKCE, client credentials and password; the token fetched
+once) and AWS Signature v4, set on a request, folder or collection. See [docs/auth.md](docs/auth.md).
 
 **Coming from Postman, Insomnia or Hoppscotch?** `hermetic import` (or
 **Import…** in the app) turns their collections and environments, a HAR

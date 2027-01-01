@@ -180,11 +180,11 @@
     bearer: ["token"],
     apikey: ["key", "value", "placement"],
     digest: ["username", "password"],
-    oauth2: ["grant_type", "access_token_url", "client_id", "client_secret", "scope", "credentials_placement", "token_placement", "token_header_prefix"],
+    oauth2: ["grant_type", "access_token_url", "client_id", "client_secret", "scope", "credentials_placement", "token_placement", "token_header_prefix", "authorization_url", "callback_url", "state", "pkce"],
     awsv4: ["accessKeyId", "secretAccessKey", "sessionToken", "service", "region"],
   };
   const DEFAULTS: Record<string, string> = {
-    placement: "header", grant_type: "client_credentials", credentials_placement: "body", token_placement: "header", token_header_prefix: "Bearer",
+    placement: "header", grant_type: "client_credentials", credentials_placement: "body", token_placement: "header", token_header_prefix: "Bearer", callback_url: "http://127.0.0.1:7777/callback", pkce: "true",
   };
   // Switching mode starts from that mode's fields (the old mode's block
   // stays in the file, as Bruno keeps it).

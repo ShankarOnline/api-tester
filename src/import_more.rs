@@ -451,7 +451,10 @@ fn insomnia_auth(a: &Value, notes: &mut Vec<String>, at: &str) -> (String, Vec<K
             }
             if grant == "authorization_code" {
                 rows.push(kv("authorization_url", &f("authorizationUrl")));
-                rows.push(kv("callback_url", &f("redirectUrl")));
+                rows.push(kv(
+                    "callback_url",
+                    &crate::import::local_callback(&f("redirectUrl"), notes, at),
+                ));
                 rows.push(kv(
                     "pkce",
                     if a["usePkce"] == json!(true) {
@@ -767,7 +770,10 @@ fn hopp_auth(a: &Value, notes: &mut Vec<String>, at: &str) -> (String, Vec<Kv>) 
             }
             if grant == "authorization_code" {
                 rows.push(kv("authorization_url", &gf("authEndpoint")));
-                rows.push(kv("callback_url", "http://127.0.0.1:7777/callback"));
+                rows.push(kv(
+                    "callback_url",
+                    &crate::import::local_callback(&gf("redirectURI"), notes, at),
+                ));
                 rows.push(kv(
                     "pkce",
                     if g["isPKCE"] == json!(true) {

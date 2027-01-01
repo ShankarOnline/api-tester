@@ -1389,6 +1389,151 @@ expect.json = { "/path" = "/users/7" }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn oauth2_sign_in_with_pkce_then_refresh() {
+        use axum::Router;
+        use axum::extract::{Query, State};
+        use axum::http::HeaderMap as Headers;
+        use axum::response::Redirect;
+        use axum::routing::{get, post};
+        use sha2::{Digest, Sha256};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Server {
+            challenge: String,
+            sign_ins: usize,
+            refreshes: usize,
+        }
+        type S = State<Arc<Mutex<Server>>>;
+        async fn authorize(State(s): S, Query(q): Query<HashMap<String, String>>) -> Redirect {
+            let mut s = s.lock().unwrap();
+            s.sign_ins += 1;
+            assert_eq!(q["response_type"], "code");
+            assert_eq!(q["code_challenge_method"], "S256");
+            s.challenge = q["code_challenge"].clone();
+            Redirect::to(&format!(
+                "{}?code=c0de&state={}",
+                q["redirect_uri"], q["state"]
+            ))
+        }
+        async fn token(State(s): S, body: String) -> (StatusCode, String) {
+            let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+                .into_owned()
+                .collect();
+            let mut s = s.lock().unwrap();
+            match form["grant_type"].as_str() {
+                "authorization_code" => {
+                    use base64::Engine;
+                    let verifier = &form["code_verifier"];
+                    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .encode(Sha256::digest(verifier.as_bytes()));
+                    if form["code"] == "c0de" && challenge == s.challenge {
+                        // Runs out at once, so the next run refreshes.
+                        return (
+                            StatusCode::OK,
+                            r#"{"access_token":"first","expires_in":1,"refresh_token":"r1"}"#
+                                .into(),
+                        );
+                    }
+                }
+                "refresh_token" if form["refresh_token"] == "r1" => {
+                    s.refreshes += 1;
+                    return (
+                        StatusCode::OK,
+                        r#"{"access_token":"second","expires_in":3600}"#.into(),
+                    );
+                }
+                _ => {}
+            }
+            (
+                StatusCode::BAD_REQUEST,
+                r#"{"error":"invalid_grant"}"#.into(),
+            )
+        }
+        async fn me(headers: Headers) -> StatusCode {
+            match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                Some("Bearer first" | "Bearer second") => StatusCode::OK,
+                _ => StatusCode::UNAUTHORIZED,
+            }
+        }
+        let server = Arc::new(Mutex::new(Server::default()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/authorize", get(authorize))
+            .route("/token", post(token))
+            .route("/me", get(me))
+            .with_state(server.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // A free port for the callback.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+
+        let dir = std::env::temp_dir().join(format!("hermetic-pkce-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        *crate::auth::TOKEN_FILE.lock().unwrap() = Some(dir.join("tokens.json"));
+        // The "browser" follows the redirect back to Hermetic.
+        *crate::auth::OPEN_BROWSER.lock().unwrap() = Some(|url| {
+            let url = url.to_string();
+            tokio::spawn(async move { reqwest::get(url).await.map(|_| ()).unwrap() });
+            Ok(())
+        });
+        std::fs::write(
+            dir.join("t.bru"),
+            format!(
+                "meta {{\n  name: Me\n  seq: 1\n}}\n\nget {{\n  url: {url}/me\n  auth: oauth2\n}}\n\nauth:oauth2 {{\n  grant_type: authorization_code\n  authorization_url: {url}/authorize\n  callback_url: http://127.0.0.1:{port}/callback\n  access_token_url: {url}/token\n  client_id: app\n  pkce: true\n}}\n\nassert {{\n  res.status: eq 200\n}}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("bruno.json"),
+            r#"{ "version": "1", "name": "a", "type": "collection" }"#,
+        )
+        .unwrap();
+        let file = TestFile::load_any(&dir).unwrap();
+        let run = || async {
+            let mut out = Vec::new();
+            let tally = run_file(&Client::new(), &file, &Vars::new(), &mut out)
+                .await
+                .unwrap();
+            let out = String::from_utf8(out).unwrap();
+            assert_eq!((tally.passed, tally.failed), (1, 0), "{out}");
+        };
+        run().await;
+        assert_eq!(server.lock().unwrap().sign_ins, 1);
+        let saved = std::fs::read_to_string(dir.join("tokens.json")).unwrap();
+        assert!(
+            saved.contains("\"first\"") && saved.contains("\"r1\""),
+            "{saved}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("tokens.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // A later run: the token in memory is gone, the saved one has run
+        // out, so it's refreshed without signing in again.
+        crate::auth::forget_tokens();
+        run().await;
+        let s = server.lock().unwrap();
+        assert_eq!((s.sign_ins, s.refreshes), (1, 1));
+        drop(s);
+        *crate::auth::OPEN_BROWSER.lock().unwrap() = None;
+        *crate::auth::TOKEN_FILE.lock().unwrap() = None;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Answers with the path it was asked for, plus an id.
     fn echo_path(path: &str) -> String {
         format!(r#"{{"id":7,"path":"{path}"}}"#)
