@@ -199,3 +199,52 @@ selected request, with variables filled in, as a curl command.
 
 Not supported yet: file uploads (`-F`, `-T`) and bodies read from files
 (`-d @file`). Hermetic says so instead of guessing.
+
+## Collections: a folder of test files
+
+A folder with a `hermetic.toml` in it is a **collection**: every test file
+in it and its subfolders can use what `hermetic.toml` sets, and a
+`folder.toml` in any subfolder adds to it for the files below.
+
+```
+shop-api/
+  hermetic.toml        # the collection's name, variables, environments, headers, auth
+  health.toml
+  users/
+    folder.toml        # more for the files in users/
+    users.toml
+```
+
+```toml
+# hermetic.toml
+name = "Shop API"
+
+[vars]
+base_url = "http://localhost:3000"
+
+[env.staging]
+base_url = "https://staging.example.com"
+
+[headers]              # sent by every test below
+X-App = "hermetic"
+
+[auth]                 # sent by every test that doesn't send its own
+bearer = "{{token}}"   # or: basic = { username = "ada", password = "{{password}}" }
+```
+
+`folder.toml` takes the same tables, without `name`. What's nearer wins: a
+test's own header over its folder's, a file's own `[vars]` and `[env.NAME]`
+values over its folder's, and a folder's over the collection's. A test that
+sends its own `Authorization` header (or `basic_auth`) keeps it.
+
+`hermetic test shop-api` runs every test file in the collection, a folder's
+own files first, then its subfolders, with each test named after its file
+(`users/users.toml / Create`). `hermetic test shop-api/users` runs one
+folder; `--env staging` picks an environment set anywhere above.
+
+In the desktop app, the **Collections** screen opens a collection as a tree:
+each test file is a folder of its tests, edited with Bruno's request tabs
+(Params, Body, Headers, Auth, Vars for saved values, Assert) and saved back
+changing only what was edited. The ⚙ button on the collection or a folder
+edits its `hermetic.toml` or `folder.toml`: headers, variables, auth and
+environments.

@@ -68,6 +68,11 @@ fn enabled(item: &Value) -> bool {
 fn pair(item: &Value, key: String, value: String) -> Pair {
     let mut pair = Pair::new(key.as_str(), value.as_str());
     pair.enabled = enabled(item);
+    let description = text(item.get("description"));
+    if !description.is_empty() {
+        pair.annotations
+            .push(format!("@description('''{description}''')"));
+    }
     pair
 }
 
@@ -473,6 +478,15 @@ fn rows_value(
                     fresh.insert(k.clone(), v.clone());
                 }
             }
+            // A changed description is written as text; an unchanged one
+            // stays as it was (it may be `{ content: ... }`).
+            if text(fresh.get("description")) != row.description {
+                if row.description.is_empty() {
+                    fresh.remove("description");
+                } else {
+                    fresh.insert("description".into(), Value::from(row.description.as_str()));
+                }
+            }
             if !row.enabled {
                 fresh.insert("disabled".into(), Value::Bool(true));
             }
@@ -481,6 +495,86 @@ fn rows_value(
         })
         .collect();
     (!items.is_empty()).then_some(Value::Array(items))
+}
+
+/// Variables as YAML: a typed value (`{ type, data }`) stays typed.
+fn variables_value(rows: &[Kv], old: Option<&Value>) -> Option<Value> {
+    let old_vars: Vec<Value> = list(old).to_vec();
+    rows_value(rows, old, &[], |_| true).map(|v| {
+        let items = v
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut item| {
+                let name = text(item.get("name"));
+                let typed = old_vars
+                    .iter()
+                    .find(|o| text(o.get("name")) == name)
+                    .and_then(|o| o.get("value"))
+                    .filter(|ov| ov.get("type").is_some() && ov.get("data").is_some())
+                    .cloned();
+                if let (Some(mut typed), Some(map)) = (typed, item.as_object_mut()) {
+                    typed["data"] = map.get("value").cloned().unwrap_or_default();
+                    map.insert("value".into(), typed);
+                }
+                item
+            });
+        Value::Array(items.collect())
+    })
+}
+
+/// The shared settings of a collection (`opencollection.yml`) or folder
+/// (`folder.yml`): its `request:` headers, variables and auth.
+pub fn read_settings(text_in: &str, top: bool) -> Result<crate::settings_edit::FolderSettings> {
+    let doc = parse_yaml(text_in)?;
+    let mut blocks = Vec::new();
+    shared(doc.get("request"), &mut blocks);
+    let mut file = BruFile::default();
+    file.blocks = blocks;
+    Ok(crate::settings_edit::from_bru(&file, top))
+}
+
+/// Puts edited settings into a collection's or folder's YAML. None when
+/// nothing changed.
+pub fn apply_settings(
+    text_in: &str,
+    top: bool,
+    new: &crate::settings_edit::FolderSettings,
+) -> Result<Option<String>> {
+    let old = read_settings(text_in, top)?;
+    if old == *new {
+        return Ok(None);
+    }
+    let mut doc = if text_in.trim().is_empty() {
+        Value::Object(Map::new())
+    } else {
+        parse_yaml(text_in)?
+    };
+    let root = object(&mut doc);
+    const REQUEST: &[&str] = &["headers", "auth", "variables", "actions", "scripts"];
+    let request = child(root, "request", TOP);
+    if old.headers != new.headers {
+        let headers = rows_value(&new.headers, request.get("headers"), &[], |_| true);
+        put(request, "headers", headers, REQUEST);
+    }
+    if old.vars != new.vars {
+        let vars = variables_value(&new.vars, request.get("variables"));
+        put(request, "variables", vars, REQUEST);
+    }
+    if old.auth_mode != new.auth_mode || old.auth != new.auth {
+        let default = if top { "none" } else { "inherit" };
+        let value = if new.auth_mode == default && !top {
+            None
+        } else {
+            auth_value(&new.auth_mode, &new.auth, request.get("auth"))
+        };
+        put(request, "auth", value, REQUEST);
+    }
+    if request.is_empty() {
+        root.remove("request");
+    }
+    Ok(Some(crate::yaml_out::to_string(&doc)))
 }
 
 /// Bruno's split of an assertion's "operator value".
@@ -681,34 +775,7 @@ pub fn apply(text_in: &str, new: &BruRequest) -> Result<Option<String>> {
     if runtime_changed {
         let runtime = child(root, "runtime", TOP);
         if old.vars_pre != new.vars_pre {
-            let old_vars: Vec<Value> = list(runtime.get("variables")).to_vec();
-            let vars =
-                rows_value(&new.vars_pre, runtime.get("variables"), &[], |_| true).map(|v| {
-                    // A typed value ({ type, data }) stays typed.
-                    let items =
-                        v.as_array()
-                            .cloned()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|mut item| {
-                                let name = text(item.get("name"));
-                                let typed = old_vars
-                                    .iter()
-                                    .find(|o| text(o.get("name")) == name)
-                                    .and_then(|o| o.get("value"))
-                                    .filter(|ov| {
-                                        ov.get("type").is_some() && ov.get("data").is_some()
-                                    })
-                                    .cloned();
-                                if let (Some(mut typed), Some(map)) = (typed, item.as_object_mut())
-                                {
-                                    typed["data"] = map.get("value").cloned().unwrap_or_default();
-                                    map.insert("value".into(), typed);
-                                }
-                                item
-                            });
-                    Value::Array(items.collect())
-                });
+            let vars = variables_value(&new.vars_pre, runtime.get("variables"));
             put(runtime, "variables", vars, RUNTIME);
         }
         if old.script_pre != new.script_pre
@@ -1010,6 +1077,7 @@ docs: Makes a user.
             name: "x-new".into(),
             value: "1".into(),
             enabled: false,
+            description: String::new(),
         });
         r.asserts[1].value = "isString".into();
         r.vars_post[0].value = "res.body.user.id".into();
@@ -1049,6 +1117,7 @@ docs: Makes a user.
             name: "res.status".into(),
             value: "eq 200".into(),
             enabled: true,
+            description: String::new(),
         });
         let out = apply(&text, &r).unwrap().unwrap();
         assert_eq!(
@@ -1065,6 +1134,7 @@ docs: Makes a user.
             name: "a".into(),
             value: "1".into(),
             enabled: true,
+            description: String::new(),
         }];
         r.auth_mode = "apikey".into();
         r.auth = vec![
@@ -1072,16 +1142,19 @@ docs: Makes a user.
                 name: "key".into(),
                 value: "x-key".into(),
                 enabled: true,
+                description: String::new(),
             },
             Kv {
                 name: "value".into(),
                 value: "{{k}}".into(),
                 enabled: true,
+                description: String::new(),
             },
             Kv {
                 name: "placement".into(),
                 value: "queryparams".into(),
                 enabled: true,
+                description: String::new(),
             },
         ];
         let out = apply(REQUEST, &r).unwrap().unwrap();
@@ -1127,6 +1200,7 @@ docs: Makes a user.
                     name: "x-hermetic".into(),
                     value: "1".into(),
                     enabled: true,
+                    description: String::new(),
                 });
                 let out = apply(&text, &changed).unwrap().unwrap();
                 let back = BruRequest::read(&to_bru(&out).unwrap(), "x");

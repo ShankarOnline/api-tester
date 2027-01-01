@@ -39,7 +39,7 @@ notarized on macOS)
 - [x] [PRINCIPLES.md](PRINCIPLES.md), [SECURITY.md](SECURITY.md) and the
       [test file reference](docs/test-files.md)
 
-## Now: v0.3, Bruno collections, in Rust
+## v0.3, Bruno collections, in Rust
 
 Bruno ([usebruno/bruno](https://github.com/usebruno/bruno)) is the model for
 Hermetic's beliefs and interface, and its code is the foundation: ported to
@@ -68,17 +68,25 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       screen request by request, saving only what changed (all 761
       requests in 100 real files from GitHub save back as edited). See
       [docs/http.md](docs/http.md)
-- [ ] **Collection formats, all native and equal**: Bruno `.bru` files,
+- [x] **Collection formats, all native and equal**: Bruno `.bru` files,
       OpenCollection YAML, Hermetic `.toml`, and REST Client `.http` files,
-      each read and written, so a Bruno or REST Client repo opens in
-      Hermetic as it is. Hermetic's extras (webhooks, fixtures, signatures)
-      go in extra blocks. (Ports `bruno-lang`, `bruno-schema`,
-      `bruno-filestore`.)
-- [ ] **Collections as folders** for Hermetic's own `.toml` files too:
-      a folder (with subfolders) shown as a tree, with folder-level
-      variables, headers and auth (Bruno collections already work this way)
-- [ ] Parameter descriptions; editing folder and collection settings in the app
-- [ ] Collection and folder environments, shared by every file in them
+      each read, run, edited in the app and written back, so a Bruno or
+      REST Client repo opens in Hermetic as it is. (Ports `bruno-lang`,
+      `bruno-schema`, `bruno-filestore`.)
+- [x] **Collections as folders** for Hermetic's own `.toml` files too: a
+      folder with `hermetic.toml` (and `folder.toml` in subfolders) shown as
+      a tree, with collection- and folder-level variables, headers and
+      auth. See [Collections](docs/test-files.md#collections-a-folder-of-test-files)
+- [x] **Editing collection and folder settings in the app** (the ⚙ on a
+      folder): headers, variables and auth, saved to `collection.bru` /
+      `folder.bru`, `opencollection.yml` / `folder.yml`, or `hermetic.toml`
+      / `folder.toml`, changing only what was edited (all 292 settings files
+      in Bruno's own collections save back as edited)
+- [x] **Parameter descriptions**: Bruno's `@description` and
+      OpenCollection's `description` on parameters, headers and variables,
+      shown and edited in the app
+- [x] **Collection and folder environments**, shared by every test file in
+      them (`[env.NAME]` in `hermetic.toml` or `folder.toml`)
 
 ## Next: v0.4, scripts and API docs
 

@@ -20,7 +20,7 @@ use hermetic::runner::{self, Exchange, Tally, TestResult};
 use hermetic::signature::Scheme;
 use hermetic::testfile::TestFile;
 use hermetic::vars::Vars;
-use hermetic::{http_edit, http_file};
+use hermetic::{http_edit, http_file, settings_edit, toml_bru, toml_collection};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::JoinHandle;
@@ -692,6 +692,45 @@ struct Collection {
     yaml: bool,
     /// A folder of `.http` files rather than a Bruno collection.
     http: bool,
+    /// A Hermetic collection of `.toml` test files (with `hermetic.toml`).
+    toml: bool,
+}
+
+/// Opens a Hermetic collection: the folder with `hermetic.toml`.
+fn open_toml_collection(root: PathBuf) -> Result<Collection, String> {
+    let tree = toml_collection::tree(&root).map_err(|e| one_line(&format!("{e:#}")))?;
+    let settings = toml_collection::Settings::read(&root.join(toml_collection::MARKER))
+        .map_err(|e| one_line(&format!("{e:#}")))?;
+    let (mut vars, mut envs, notes): (Vec<String>, BTreeMap<String, Vec<String>>, Vec<String>) =
+        match toml_collection::load_dir(&root) {
+            Ok(file) => (
+                file.vars.keys().cloned().collect(),
+                file.env
+                    .iter()
+                    .map(|(name, vars)| (name.clone(), vars.keys().cloned().collect()))
+                    .collect(),
+                file.notes,
+            ),
+            Err(_) => (Vec::new(), BTreeMap::new(), Vec::new()),
+        };
+    // The collection's own, even with no test files yet.
+    vars.extend(settings.vars.keys().cloned());
+    for (name, values) in &settings.env {
+        envs.entry(name.clone())
+            .or_default()
+            .extend(values.keys().cloned());
+    }
+    Ok(Collection {
+        branch: git_branch(&root.join(toml_collection::MARKER)),
+        yaml: false,
+        http: false,
+        toml: true,
+        root,
+        tree,
+        envs,
+        vars,
+        notes,
+    })
 }
 
 /// Opens a folder of `.http` files (or the folder of one) as a collection.
@@ -721,6 +760,7 @@ fn open_http_collection(path: &Path) -> Result<Collection, String> {
         branch: git_branch(&root.join(".")),
         yaml: false,
         http: true,
+        toml: false,
         root,
         tree,
         envs,
@@ -735,11 +775,14 @@ fn open_http_collection(path: &Path) -> Result<Collection, String> {
 fn open_collection(path: String) -> Result<Collection, String> {
     let Some(root) = bruno::find_root(Path::new(&path)) else {
         let p = Path::new(&path);
+        if let Some(root) = toml_collection::find_root(p) {
+            return open_toml_collection(root);
+        }
         if http_file::is_http(p) || http_file::is_http_folder(p) {
             return open_http_collection(p);
         }
         return Err(format!(
-            "{path} is not a collection: there's no bruno.json or opencollection.yml in it or above it, and no .http files in it"
+            "{path} is not a collection: there's no bruno.json, opencollection.yml or hermetic.toml in it or above it, and no .http files in it"
         ));
     };
     let tree = bruno::tree(&root).map_err(|e| one_line(&format!("{e:#}")))?;
@@ -764,6 +807,7 @@ fn open_collection(path: String) -> Result<Collection, String> {
         branch: git_branch(&root.join(bruno::MARKER)),
         yaml: bruno::is_yaml_collection(&root),
         http: false,
+        toml: false,
         root,
         tree,
         envs,
@@ -793,8 +837,45 @@ fn http_request(path: &str) -> Result<Option<(String, PathBuf, usize)>, String> 
     Ok(Some((text, file, index)))
 }
 
+/// One test of a `.toml` file: the file's text, the file and its index.
+fn toml_test(path: &str) -> Result<Option<(String, PathBuf, usize)>, String> {
+    let Some((file, index)) = toml_collection::split_test_path(path) else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("could not read {}: {e}", file.display()))?;
+    Ok(Some((text, file, index)))
+}
+
+/// The test file's text with the editor's version of test `index` in it.
+fn toml_with(text: &str, index: usize, request: &BruRequest) -> Result<String, String> {
+    let mut doc = edit::read(text).map_err(|e| one_line(&format!("{e:#}")))?;
+    let test = doc
+        .tests
+        .get_mut(index)
+        .ok_or("that test isn't in the file any more: open the collection again")?;
+    *test = toml_bru::write(test, request).map_err(|e| one_line(&format!("{e:#}")))?;
+    edit::apply(text, &doc).map_err(|e| one_line(&format!("{e:#}")))
+}
+
 #[tauri::command]
 fn open_bru(path: String) -> Result<BruOpened, String> {
+    if let Some((text, _, index)) = toml_test(&path)? {
+        let doc = edit::read(&text).map_err(|e| one_line(&format!("{e:#}")))?;
+        let test = doc
+            .tests
+            .get(index)
+            .ok_or("that test isn't in the file any more: open the collection again")?;
+        return Ok(BruOpened {
+            request: toml_bru::read(test),
+            notes: test
+                .other
+                .iter()
+                .map(|key| format!("its {key} is kept as it is: edit it on the Tests screen"))
+                .collect(),
+            known: doc.vars.iter().map(|r| r.name.clone()).collect(),
+        });
+    }
     if let Some((text, file, index)) = http_request(&path)? {
         let parsed = http_file::HttpFile::parse(&text);
         let request = parsed
@@ -863,6 +944,13 @@ fn is_bru(path: &str) -> bool {
 /// Saves a request into its `.bru` file, changing only what changed.
 #[tauri::command]
 fn save_bru(path: String, request: BruRequest) -> Result<(), String> {
+    if let Some((text, file, index)) = toml_test(&path)? {
+        let new = toml_with(&text, index, &request)?;
+        if new != text {
+            write_atomically(&file, &new)?;
+        }
+        return Ok(());
+    }
     if let Some((text, file, index)) = http_request(&path)? {
         // One request of a .http file: only its changed parts are rewritten.
         let saved =
@@ -905,6 +993,21 @@ fn bru_request(
     env: Option<&str>,
     saved: &Vars,
 ) -> Result<(hermetic::testfile::TestCase, Vars), String> {
+    if let Some((text, file, index)) = toml_test(path)? {
+        let edited = toml_with(&text, index, request)?;
+        let dir = file.parent().unwrap_or(Path::new("."));
+        let mut loaded =
+            TestFile::parse_in(&edited, dir).map_err(|e| one_line(&format!("{e:#}")))?;
+        toml_collection::inherit(&mut loaded, &file).map_err(|e| one_line(&format!("{e:#}")))?;
+        let mut vars = loaded.vars.clone();
+        vars.extend(loaded.overrides(env, saved).map_err(|e| format!("{e:#}"))?);
+        let case = loaded
+            .tests
+            .into_iter()
+            .nth(index)
+            .ok_or("that test isn't in the file any more")?;
+        return Ok((case, vars));
+    }
     if let Some((text, file, index)) = http_request(path)? {
         let edited = http_edit::apply(&text, index, request)
             .map_err(|e| one_line(&format!("{e:#}")))?
@@ -968,6 +1071,11 @@ fn curl_bru(
 /// after it, next in the folder's order. Returns its path.
 #[tauri::command]
 fn new_bru(dir: String, name: String) -> Result<String, String> {
+    if bruno::find_root(Path::new(&dir)).is_none()
+        && toml_collection::find_root(Path::new(&dir)).is_some()
+    {
+        return new_toml(&dir, &name);
+    }
     if bruno::find_root(Path::new(&dir)).is_none() {
         return new_http(&dir, &name);
     }
@@ -1004,6 +1112,102 @@ fn new_bru(dir: String, name: String) -> Result<String, String> {
     };
     std::fs::write(&path, text).map_err(|e| format!("could not create {}: {e}", path.display()))?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// A collection's or folder's shared settings, for the settings panel.
+#[derive(Serialize)]
+struct SettingsOpened {
+    /// The file they're in (or will be written to).
+    file: String,
+    /// The collection's own settings, rather than a folder's.
+    top: bool,
+    /// bru, yaml or toml.
+    format: &'static str,
+    settings: settings_edit::FolderSettings,
+}
+
+fn settings_place(dir: &str) -> Result<settings_edit::Place, String> {
+    // A .toml or .http file is shown as a folder of its tests: its settings
+    // are the folder's it's in.
+    let path = Path::new(dir);
+    let dir = if path.is_file() {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    settings_edit::place(dir).ok_or_else(|| "only collections have settings".to_string())
+}
+
+#[tauri::command]
+fn folder_settings(dir: String) -> Result<SettingsOpened, String> {
+    let place = settings_place(&dir)?;
+    let settings = settings_edit::read(&place).map_err(|e| one_line(&format!("{e:#}")))?;
+    Ok(SettingsOpened {
+        file: place.file.display().to_string(),
+        top: place.top,
+        format: match place.format {
+            settings_edit::Format::Bru => "bru",
+            settings_edit::Format::Yaml => "yaml",
+            settings_edit::Format::Toml => "toml",
+        },
+        settings,
+    })
+}
+
+#[tauri::command]
+fn save_folder_settings(
+    dir: String,
+    settings: settings_edit::FolderSettings,
+) -> Result<(), String> {
+    let place = settings_place(&dir)?;
+    let text = std::fs::read_to_string(&place.file).unwrap_or_default();
+    let new =
+        settings_edit::apply(&place, &text, &settings).map_err(|e| one_line(&format!("{e:#}")))?;
+    if let Some(new) = new {
+        write_atomically(&place.file, &new)?;
+    }
+    Ok(())
+}
+
+/// A new test in a Hermetic collection: added to the end of a test file,
+/// or (in a folder) a new file holding it. Returns its path.
+fn new_toml(dir: &str, name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("give the test a name".into());
+    }
+    let target = Path::new(dir);
+    let file = if target.extension().is_some_and(|e| e == "toml") {
+        target.to_path_buf()
+    } else {
+        let stem: String = name
+            .chars()
+            .map(|c| {
+                if "<>:\"/\\|?*".contains(c) || c.is_control() {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let mut path = target.join(format!("{stem}.toml"));
+        let mut n = 2;
+        while path.exists() {
+            path = target.join(format!("{stem} {n}.toml"));
+            n += 1;
+        }
+        path
+    };
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut doc = edit::read(&text).map_err(|e| one_line(&format!("{e:#}")))?;
+    doc.tests.push(edit::EditTest {
+        name: name.to_string(),
+        url: "/".into(),
+        ..Default::default()
+    });
+    let new = edit::apply(&text, &doc).map_err(|e| one_line(&format!("{e:#}")))?;
+    write_atomically(&file, &new)?;
+    Ok(toml_collection::test_path(&file, doc.tests.len() - 1))
 }
 
 /// A new request in a folder of `.http` files: added to the end of the
@@ -1068,7 +1272,9 @@ pub fn run() {
             save_bru,
             send_bru,
             curl_bru,
-            new_bru
+            new_bru,
+            folder_settings,
+            save_folder_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hermetic");

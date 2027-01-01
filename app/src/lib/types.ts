@@ -151,6 +151,8 @@ export interface Kv {
   name: string;
   value: string;
   enabled: boolean;
+  /** Bruno's @description, OpenCollection's description. */
+  description?: string;
 }
 
 /** A Bruno request, with the parts Bruno's tabs show (from bruno_edit.rs). */
@@ -183,6 +185,24 @@ export interface BruOpened {
   known: string[];
 }
 
+/** A collection's or folder's shared settings (settings_edit.rs). */
+export interface FolderSettings {
+  headers: Kv[];
+  vars: Kv[];
+  auth_mode: string;
+  auth: Kv[];
+  /** A Hermetic collection's environments. */
+  envs: { name: string; vars: Kv[] }[];
+}
+
+export interface SettingsOpened {
+  file: string;
+  /** The collection's own settings rather than a folder's. */
+  top: boolean;
+  format: "bru" | "yaml" | "toml";
+  settings: FolderSettings;
+}
+
 /** A folder or request in a Bruno collection. */
 export interface CollectionNode {
   name: string;
@@ -204,4 +224,6 @@ export interface Collection {
   yaml: boolean;
   /** A folder of .http files rather than a Bruno collection. */
   http: boolean;
+  /** A Hermetic collection of .toml test files (hermetic.toml). */
+  toml: boolean;
 }

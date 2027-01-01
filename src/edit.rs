@@ -411,8 +411,13 @@ fn set_rows(table: &mut dyn TableLike, rows: &[Row], kind: Kind) -> Result<()> {
         .map(|(k, _)| k.to_string())
         .filter(|k| !names.contains(k.as_str()))
         .collect();
+    let removed = !gone.is_empty();
     for key in gone {
         table.remove(&key);
+    }
+    // A removed last entry leaves `{ a = "1"}`: tidy the spacing.
+    if removed {
+        table.fmt();
     }
     for row in rows {
         set_value_like(table, &row.name, &row_value(row, kind)?)?;

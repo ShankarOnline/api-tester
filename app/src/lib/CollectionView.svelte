@@ -3,6 +3,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
   import BruEditor from "./BruEditor.svelte";
+  import FolderSettings from "./FolderSettings.svelte";
   import type { Collection, CollectionNode, Outcome, Tally, TestResultEvent } from "./types";
 
   // A Bruno collection: its folders and requests on the left, the open
@@ -14,7 +15,8 @@
   let openError = $state<string | null>(null);
   /** Folders closed in the tree, by path. */
   let closed = $state<Record<string, boolean>>({});
-  /** The request open in the editor. */
+  /** The request open in the editor, or `settings:` and a folder for a
+   * collection's or folder's settings. */
   let current = $state<string | null>(null);
   /** The request to open once the user decides about unsaved changes. */
   let pending = $state<string | null>(null);
@@ -49,7 +51,7 @@
       localStorage.setItem("collection", collection.root);
       openError = null;
       if (env && !(env in collection.envs)) env = "";
-      if (current && !current.startsWith(collection.root)) current = null;
+      if (current && !current.replace(/^settings:/, "").startsWith(collection.root)) current = null;
     } catch (e) {
       openError = String(e);
       // With a collection open, the empty screen (and its error) isn't shown.
@@ -64,6 +66,10 @@
 
   function select(path: string) {
     if (path === current) return;
+    if (path === "" && !dirty) {
+      current = null;
+      return;
+    }
     if (dirty) pending = path;
     else {
       current = path;
@@ -84,6 +90,14 @@
     } catch (e) {
       notify(String(e), true);
     }
+  }
+  const SETTINGS = "settings:";
+  /** Names of folders whose settings were opened, for the panel's title. */
+  let folderNames = $state<Record<string, string>>({});
+  const settingsDir = $derived(current?.startsWith(SETTINGS) ? current.slice(SETTINGS.length) : "");
+  function openSettings(node: CollectionNode) {
+    folderNames[node.path] = node.name;
+    select(SETTINGS + node.path);
   }
   /** The folder a new request is being named in. */
   let adding = $state<string | null>(null);
@@ -131,7 +145,7 @@
   {#if !collection}
     <div class="empty">
       <h2>Open a collection</h2>
-      <p>Pick a Bruno collection's folder (with <code>bruno.json</code> or <code>opencollection.yml</code> in it), or a folder of REST Client <code>.http</code> files. Requests stay in their files: Hermetic edits them in place, so Bruno, your editor and git see the same files.</p>
+      <p>Pick a Bruno collection's folder (with <code>bruno.json</code> or <code>opencollection.yml</code> in it), a Hermetic collection (with <code>hermetic.toml</code>), or a folder of REST Client <code>.http</code> files. Requests stay in their files: Hermetic edits them in place, so Bruno, your editor and git see the same files.</p>
       <button type="button" class="primary" onclick={() => openCollection()}>Open collection…</button>
       {#if openError}<p class="bad" role="alert">{openError}</p>{/if}
     </div>
@@ -173,7 +187,7 @@
     <div class="main">
       {#if pending}
         <p class="banner" role="alert">
-          <span>This request has unsaved changes.</span>
+          <span>{current?.startsWith(SETTINGS) ? "These settings have" : "This request has"} unsaved changes.</span>
           <span class="banner-actions">
             <button type="button" class="primary" onclick={async () => { if (await editor?.save()) { current = pending; pending = null; showRun = false; } }}>Save</button>
             <button type="button" onclick={() => { current = pending; pending = null; dirty = false; showRun = false; }}>Discard</button>
@@ -211,6 +225,11 @@
             {/each}
           </ol>
         </section>
+      {:else if current?.startsWith(SETTINGS)}
+        {#key current}
+          <FolderSettings bind:this={editor} dir={settingsDir} name={folderNames[settingsDir] ?? settingsDir} bind:dirty onsaved={reload} onmessage={notify}
+            onclose={() => select("")} />
+        {/key}
       {:else if current}
         {#key current}
           <BruEditor bind:this={editor} path={current} active={!hidden} {env} {known} bind:session bind:dirty onsaved={reload} onmessage={notify} />
@@ -237,6 +256,10 @@
       </button>
     {/if}
     <span class="row-actions">
+      {#if !collection?.http && !/\.toml$/i.test(node.path)}
+        <button type="button" class="mini" title={`Settings of ${root ? "the collection" : node.name}: headers, variables, auth`}
+          aria-label={`Settings of ${node.name}`} onclick={() => openSettings(node)}>⚙</button>
+      {/if}
       <button type="button" class="mini" title={`New request in ${node.name}`} aria-label={`New request in ${node.name}`}
         onclick={() => { adding = adding === node.path ? null : node.path; prompt_name = ""; }}>+</button>
       <button type="button" class="mini" title={`Run every request in ${root ? "the collection" : node.name}`} aria-label={`Run ${node.name}`}

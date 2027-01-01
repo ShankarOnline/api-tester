@@ -22,6 +22,9 @@ pub struct Kv {
     pub name: String,
     pub value: String,
     pub enabled: bool,
+    /// Bruno's `@description(...)`, OpenCollection's `description`.
+    #[serde(default)]
+    pub description: String,
 }
 
 /// A request as Bruno's tabs show it.
@@ -77,6 +80,7 @@ const ORDER: &[&str] = &[
     "params:query",
     "params:path",
     "headers",
+    "auth",
     "auth:awsv4",
     "auth:basic",
     "auth:bearer",
@@ -118,7 +122,7 @@ fn body_block(mode: &str) -> Option<&'static str> {
     })
 }
 
-fn rows(file: &BruFile, block: &str) -> Vec<Kv> {
+pub(crate) fn rows(file: &BruFile, block: &str) -> Vec<Kv> {
     file.block(block)
         .map(|b| {
             b.pairs()
@@ -127,6 +131,7 @@ fn rows(file: &BruFile, block: &str) -> Vec<Kv> {
                     name: p.key.clone(),
                     value: p.value.text(),
                     enabled: p.enabled,
+                    description: p.annotation("description").unwrap_or_default(),
                 })
                 .collect()
         })
@@ -299,7 +304,7 @@ fn insert_block(file: &mut BruFile, block: Block) {
 
 /// Sets some keys of a dictionary block, keeping its other keys (and
 /// their annotations) as they are.
-fn set_pairs_by_key(file: &mut BruFile, name: &str, values: &[(&str, &str)]) {
+pub(crate) fn set_pairs_by_key(file: &mut BruFile, name: &str, values: &[(&str, &str)]) {
     if file.block(name).is_none() {
         insert_block(file, Block::new(name, Body::Dict(Vec::new())));
     }
@@ -326,7 +331,7 @@ fn set_pairs_by_key(file: &mut BruFile, name: &str, values: &[(&str, &str)]) {
 /// Replaces a dictionary block's rows, in the editor's order. Rows keep the
 /// annotations of the pair they were (matched by name, in order); the block
 /// goes if it ends up empty.
-fn set_rows(file: &mut BruFile, name: &str, rows: &[Kv]) {
+pub(crate) fn set_rows(file: &mut BruFile, name: &str, rows: &[Kv]) {
     let old: Vec<Pair> = file
         .block(name)
         .map(|b| b.pairs().to_vec())
@@ -357,6 +362,7 @@ fn set_rows(file: &mut BruFile, name: &str, rows: &[Kv]) {
                 };
             }
             pair.enabled = row.enabled;
+            set_description(&mut pair, &row.description);
             pair
         })
         .collect();
@@ -371,6 +377,37 @@ fn set_rows(file: &mut BruFile, name: &str, rows: &[Kv]) {
             }
         }
         None => insert_block(file, Block::new(name, Body::Dict(pairs))),
+    }
+}
+
+/// True if any row (parameter, header, variable, check) has a description:
+/// .http and .toml files have nowhere to keep one.
+pub fn has_descriptions(r: &BruRequest) -> bool {
+    [
+        &r.params,
+        &r.path_params,
+        &r.headers,
+        &r.form,
+        &r.auth,
+        &r.vars_pre,
+        &r.vars_post,
+        &r.asserts,
+    ]
+    .iter()
+    .any(|rows| rows.iter().any(|row| !row.description.is_empty()))
+}
+
+/// Puts a row's description in the pair's `@description` annotation (or
+/// takes it out), leaving an unchanged one exactly as it was written.
+fn set_description(pair: &mut Pair, description: &str) {
+    if pair.annotation("description").unwrap_or_default() == description {
+        return;
+    }
+    pair.annotations
+        .retain(|a| !(a == "@description" || a.starts_with("@description(")));
+    if !description.is_empty() {
+        pair.annotations
+            .push(format!("@description('''{description}''')"));
     }
 }
 
@@ -413,7 +450,8 @@ mod tests {
             Kv {
                 name: "debug".into(),
                 value: "true".into(),
-                enabled: false
+                enabled: false,
+                description: String::new(),
             }
         );
         assert_eq!(r.body_mode, "json");
@@ -440,12 +478,14 @@ mod tests {
             name: "res.body.id".into(),
             value: "isNumber".into(),
             enabled: true,
+            description: String::new(),
         });
         r.tests.clear();
         r.vars_post.push(Kv {
             name: "user_id".into(),
             value: "res.body.id".into(),
             enabled: true,
+            description: String::new(),
         });
         r.apply(&mut file);
         let text = file.to_bru();
@@ -486,6 +526,7 @@ mod tests {
             name: "a".into(),
             value: "1".into(),
             enabled: true,
+            description: String::new(),
         }];
         r.auth_mode = "basic".into();
         r.auth = vec![
@@ -493,11 +534,13 @@ mod tests {
                 name: "username".into(),
                 value: "ada".into(),
                 enabled: true,
+                description: String::new(),
             },
             Kv {
                 name: "password".into(),
                 value: "{{pw}}".into(),
                 enabled: true,
+                description: String::new(),
             },
         ];
         r.apply(&mut file);
@@ -524,6 +567,7 @@ mod tests {
             name: "res.status".into(),
             value: "eq 200".into(),
             enabled: true,
+            description: String::new(),
         });
         r.apply(&mut file);
         assert_eq!(

@@ -250,6 +250,14 @@ impl BruFile {
     pub fn to_bru(&self) -> String {
         let mut out = String::new();
         for (n, block) in self.blocks.iter().enumerate() {
+            // A block read from the file that now follows a new one at the
+            // top: it had nothing before it, so it needs the blank line.
+            if let Some(source) = &block.source
+                && !out.is_empty()
+                && !source.before.contains('\n')
+            {
+                out.push_str("\n\n");
+            }
             match &block.source {
                 Some(source) if source.body == block.body => {
                     out.push_str(&source.before);

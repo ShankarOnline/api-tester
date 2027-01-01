@@ -135,6 +135,15 @@
             : { name: part.slice(0, eq), value: part.slice(eq + 1), enabled: true };
         })
       : [];
+    // A parameter keeps its description (matched by name, in order).
+    const before = req.params.filter((p) => p.enabled);
+    for (const p of fromUrl) {
+      const i = before.findIndex((b) => b.name === p.name);
+      if (i >= 0) {
+        if (before[i].description) p.description = before[i].description;
+        before.splice(i, 1);
+      }
+    }
     req.params = [...fromUrl, ...req.params.filter((p) => !p.enabled)];
     lastParams = JSON.stringify(req.params);
     // Path parameters: one row per `:name` in the path, keeping values.
@@ -206,11 +215,17 @@
   );
   /** One request of a .http file, which has no request variables or tests. */
   const isHttp = $derived(/\.(http|rest)#\d+$/i.test(path));
+  /** One test of a .toml file: no request variables, scripts or docs. */
+  const isToml = $derived(/\.toml#\d+$/i.test(path));
   const allTabs = [
     ["params", "Params"], ["body", "Body"], ["headers", "Headers"], ["auth", "Auth"], ["vars", "Vars"],
     ["assert", "Assert"], ["script", "Script"], ["tests", "Tests"], ["docs", "Docs"],
   ] as const;
-  const tabs = $derived(isHttp ? allTabs.filter(([id]) => id !== "vars" && id !== "tests") : allTabs);
+  const tabs = $derived(
+    isHttp ? allTabs.filter(([id]) => id !== "vars" && id !== "tests")
+    : isToml ? allTabs.filter(([id]) => !["script", "tests", "docs"].includes(id))
+    : allTabs,
+  );
 
   /** Variables this request can use: the collection's, the environment's, its own, saved ones. */
   const allKnown = $derived.by(() => {
@@ -259,7 +274,7 @@
         <div class="pane-body" role="tabpanel">
           {#if tab === "params"}
             <h4>Query</h4>
-            <KvTable bind:rows={req.params} label="Query parameters" valuePlaceholder="value" />
+            <KvTable bind:rows={req.params} label="Query parameters" valuePlaceholder="value" descriptions={!isHttp && !isToml} />
             <p class="hint">Kept in step with the URL. A switched-off parameter stays here but isn't sent.</p>
             {#if req.path_params.length}
               <h4>Path</h4>
@@ -296,7 +311,7 @@
               <p class="hint">Hermetic doesn't send {req.body_mode} bodies yet. It's kept in the file as it is.</p>
             {/if}
           {:else if tab === "headers"}
-            <KvTable bind:rows={req.headers} label="Headers" valuePlaceholder="value" />
+            <KvTable bind:rows={req.headers} label="Headers" valuePlaceholder="value" descriptions={!isHttp && !isToml} />
             {#if isHttp}<p class="hint">A header switched off stays in the file, commented out.</p>{:else}<p class="hint">Added to the collection's and folders' headers; one of the same name here wins.</p>{/if}
           {:else if tab === "auth"}
             <label class="mode">Auth
@@ -332,7 +347,7 @@
             <p class="hint">Keep secrets out of git: use <code>{"{{process.env.NAME}}"}</code> with a <code>.env</code> file that git ignores.</p>
           {:else if tab === "vars"}
             <h4>Before the request</h4>
-            <KvTable bind:rows={req.vars_pre} label="Variables set before the request" valuePlaceholder="value" />
+            <KvTable bind:rows={req.vars_pre} label="Variables set before the request" valuePlaceholder="value" descriptions={!isHttp && !isToml} />
             <h4>From the response</h4>
             <KvTable bind:rows={req.vars_post} label="Variables set from the response" valueLabel="Expression" valuePlaceholder="res.body.token" />
             <p class="hint">Saved for the requests after this one, like <code>token</code> = <code>res.body.token</code>.</p>

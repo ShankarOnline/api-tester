@@ -114,6 +114,13 @@ other tools read it as a comment. The app's **Collections** screen opens a
 folder of them as a tree and edits them request by request. See
 [docs/http.md](docs/http.md).
 
+**Hermetic's own `.toml` test files** make a collection too: put a
+`hermetic.toml` at the top of a folder (and `folder.toml` in subfolders) for
+variables, environments, headers and auth that every file below shares. The
+Collections screen opens it like a Bruno collection, and its ⚙ buttons edit
+a collection's or folder's settings in any of the formats. See
+[Collections](docs/test-files.md#collections-a-folder-of-test-files).
+
 ## Build from source
 
 With [Nix](https://nixos.org) (flakes):

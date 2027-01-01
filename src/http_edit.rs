@@ -22,7 +22,7 @@ use std::ops::Range;
 
 use anyhow::{Result, bail};
 
-use crate::bruno_edit::{BruRequest, Kv};
+use crate::bruno_edit::{BruRequest, Kv, has_descriptions};
 use crate::http_file::{self, HttpFile, Request};
 
 fn kv(name: &str, value: &str, enabled: bool) -> Kv {
@@ -30,6 +30,7 @@ fn kv(name: &str, value: &str, enabled: bool) -> Kv {
         name: name.to_string(),
         value: value.to_string(),
         enabled,
+        description: String::new(),
     }
 }
 
@@ -313,6 +314,7 @@ pub fn apply(text: &str, index: usize, new: &BruRequest) -> Result<Option<String
         ),
         ("tests (use # @assert lines)", old.tests != new.tests),
         ("path parameters", old.path_params != new.path_params),
+        ("descriptions of rows", has_descriptions(new)),
     ] {
         if changed {
             bail!("a .http file can't hold {what}");

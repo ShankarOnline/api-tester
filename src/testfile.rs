@@ -243,6 +243,8 @@ impl TestFile {
             crate::bruno::load(path)
         } else if crate::http_file::is_http(path) {
             crate::http_file::load(path)
+        } else if path.is_dir() && crate::toml_collection::find_root(path).is_some() {
+            crate::toml_collection::load_dir(path)
         } else if crate::http_file::is_http_folder(path) {
             crate::http_file::load_dir(path)
         } else {
@@ -254,7 +256,11 @@ impl TestFile {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("could not read {}", path.display()))?;
         let dir = path.parent().unwrap_or(Path::new(""));
-        Self::parse_in(&text, dir).with_context(|| format!("invalid test file {}", path.display()))
+        let mut file = Self::parse_in(&text, dir)
+            .with_context(|| format!("invalid test file {}", path.display()))?;
+        // In a collection: what hermetic.toml and folder.toml files set.
+        crate::toml_collection::inherit(&mut file, path)?;
+        Ok(file)
     }
 
     /// Parses a test file; `replay` paths are taken from the current folder.
