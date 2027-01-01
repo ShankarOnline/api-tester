@@ -24,6 +24,7 @@ pub mod opencollection;
 pub mod report;
 pub mod runner;
 pub mod script;
+pub mod secrets;
 pub mod settings_edit;
 pub mod signature;
 pub mod suite;

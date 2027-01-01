@@ -5,6 +5,7 @@
   // the editing; each open file keeps its own undo history.
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { saveChecked } from "./secrets.svelte";
   import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { EditorView, keymap } from "@codemirror/view";
@@ -186,9 +187,9 @@
     }
     const text = textOf(id);
     try {
-      await invoke("write_text", { path, text, crlf: d.crlf, bom: d.bom });
+      await saveChecked("write_text", { path, text, crlf: d.crlf, bom: d.bom });
     } catch (e) {
-      message = { text: String(e), bad: true };
+      message = { text: `Not saved: ${e}`, bad: true };
       return false;
     }
     const renamed = path !== d.path;

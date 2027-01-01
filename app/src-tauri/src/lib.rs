@@ -607,8 +607,13 @@ fn edited(path: &str, doc: &EditDoc) -> Result<(String, TestFile), String> {
 /// not load. Returns what (if anything) would stop it running, like a
 /// variable that isn't set.
 #[tauri::command]
-fn save_editor(path: String, doc: EditDoc) -> Result<Option<String>, String> {
+fn save_editor(
+    path: String,
+    doc: EditDoc,
+    allow_secrets: Option<bool>,
+) -> Result<Option<String>, String> {
     let (text, file) = edited(&path, &doc)?;
+    guard_secrets(Path::new(&path), &text, allow_secrets)?;
     // Write a new file and rename it over the old one, so a crash can't
     // leave half a file.
     let tmp = PathBuf::from(format!("{path}.hermetic-tmp"));
@@ -1016,7 +1021,11 @@ fn is_bru(path: &str) -> bool {
 
 /// Saves a request into its `.bru` file, changing only what changed.
 #[tauri::command]
-fn save_bru(path: String, request: BruRequest) -> Result<(), String> {
+fn save_bru(path: String, request: BruRequest, allow_secrets: Option<bool>) -> Result<(), String> {
+    let write_atomically = |path: &Path, text: &str| {
+        guard_secrets(path, text, allow_secrets)?;
+        write_atomically(path, text)
+    };
     if let Some((text, file, index)) = toml_test(&path)? {
         let new = toml_with(&text, index, &request)?;
         if new != text {
@@ -1050,6 +1059,23 @@ fn save_bru(path: String, request: BruRequest) -> Result<(), String> {
         write_atomically(Path::new(&path), &new)?;
     }
     Ok(())
+}
+
+/// Stops a save that would write a secret (a password, token or key) into
+/// a file git commits, unless the person has said to: the error starts
+/// `secrets:` and lists what was found (never the values), for the page
+/// to ask. Only what the save adds counts, and never in `.env` files.
+fn guard_secrets(path: &Path, new: &str, allow: Option<bool>) -> Result<(), String> {
+    if allow == Some(true) || hermetic::secrets::holds_secrets(path) {
+        return Ok(());
+    }
+    let old = std::fs::read_to_string(path).unwrap_or_default();
+    let found = hermetic::secrets::added(&old, new);
+    if found.is_empty() || !hermetic::secrets::committed(path) {
+        return Ok(());
+    }
+    let list = serde_json::to_string(&found).map_err(|e| e.to_string())?;
+    Err(format!("secrets:{list}"))
 }
 
 /// Writes a file whole or not at all: a temporary file, then a rename.
@@ -1233,12 +1259,14 @@ fn folder_settings(dir: String) -> Result<SettingsOpened, String> {
 fn save_folder_settings(
     dir: String,
     settings: settings_edit::FolderSettings,
+    allow_secrets: Option<bool>,
 ) -> Result<(), String> {
     let place = settings_place(&dir)?;
     let text = std::fs::read_to_string(&place.file).unwrap_or_default();
     let new =
         settings_edit::apply(&place, &text, &settings).map_err(|e| one_line(&format!("{e:#}")))?;
     if let Some(new) = new {
+        guard_secrets(&place.file, &new, allow_secrets)?;
         write_atomically(&place.file, &new)?;
     }
     Ok(())
@@ -1374,7 +1402,13 @@ fn read_text(path: String) -> Result<TextFile, String> {
 /// Saves a file from the editor screen, with the line endings and
 /// byte-order mark it had.
 #[tauri::command]
-fn write_text(path: String, text: String, crlf: bool, bom: bool) -> Result<(), String> {
+fn write_text(
+    path: String,
+    text: String,
+    crlf: bool,
+    bom: bool,
+    allow_secrets: Option<bool>,
+) -> Result<(), String> {
     let mut out = String::with_capacity(text.len() + 3);
     if bom {
         out.push('\u{FEFF}');
@@ -1388,6 +1422,7 @@ fn write_text(path: String, text: String, crlf: bool, bom: bool) -> Result<(), S
     if path.is_dir() {
         return Err(format!("{} is a folder", path.display()));
     }
+    guard_secrets(&path, &out, allow_secrets)?;
     write_atomically(&path, &out)
 }
 
@@ -1470,6 +1505,43 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn saving_asks_before_writing_a_secret() {
+        let dir = std::env::temp_dir().join(format!("hermetic-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let file = dir.join("login.bru");
+        std::fs::write(
+            &file,
+            "auth:basic {\n  username: ada\n  password: {{pw}}\n}\n",
+        )
+        .unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let secret = "auth:basic {\n  username: ada\n  password: hunter22\n}\n";
+        // Refused, naming the field and line but never the value.
+        let err = write_text(path.clone(), secret.into(), false, false, None).unwrap_err();
+        assert_eq!(err, r#"secrets:[{"line":3,"what":"password"}]"#);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("{{pw}}"));
+        // Allowed when the person says so; after that it isn't new.
+        write_text(path.clone(), secret.into(), false, false, Some(true)).unwrap();
+        write_text(
+            path.clone(),
+            format!("{secret}# more\n"),
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        // A .env file is where secrets go, and a folder outside git is
+        // nobody else's business.
+        let env = dir.join(".env").to_string_lossy().into_owned();
+        write_text(env, "PASSWORD=hunter22\n".into(), false, false, None).unwrap();
+        std::fs::remove_dir_all(dir.join(".git")).unwrap();
+        let other = dir.join("other.bru").to_string_lossy().into_owned();
+        write_text(other, secret.into(), false, false, None).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn text_files_keep_their_line_endings() {
         let dir = std::env::temp_dir().join(format!("hermetic-text-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1479,7 +1551,14 @@ mod tests {
         let read = read_text(path.clone()).unwrap();
         assert_eq!(read.text, "# Notes\nline two\n");
         assert!(read.crlf && read.bom);
-        write_text(path.clone(), format!("{}more\n", read.text), true, true).unwrap();
+        write_text(
+            path.clone(),
+            format!("{}more\n", read.text),
+            true,
+            true,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read(&file).unwrap(),
             b"\xEF\xBB\xBF# Notes\r\nline two\r\nmore\r\n"
@@ -1673,7 +1752,9 @@ mod tests {
         assert_eq!(doc.tests[1].name, "POST /users");
         doc.tests[0].url = "/users/{{user_id}}".into();
         // Saved, but `user_id` is set nowhere: that is reported, not refused.
-        let warning = save_editor(path.clone(), doc.clone()).unwrap().unwrap();
+        let warning = save_editor(path.clone(), doc.clone(), None)
+            .unwrap()
+            .unwrap();
         assert!(warning.contains("user_id"), "{warning}");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# Hermetic test file"), "{text}");
@@ -1691,7 +1772,7 @@ mod tests {
         // A change that would break the file is refused and nothing is written.
         doc.tests[0].status = "999".into();
         assert!(
-            save_editor(path.clone(), doc)
+            save_editor(path.clone(), doc, None)
                 .unwrap_err()
                 .contains("100 to 599")
         );

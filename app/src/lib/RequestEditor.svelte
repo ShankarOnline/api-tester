@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { saveChecked } from "./secrets.svelte";
   import ResponsePane from "./ResponsePane.svelte";
   import RowsTable from "./RowsTable.svelte";
   import UrlInput from "./UrlInput.svelte";
@@ -88,7 +89,7 @@
 
   async function save(): Promise<boolean> {
     try {
-      problem = await invoke<string | null>("save_editor", { path, doc: plain() });
+      problem = await saveChecked<string | null>("save_editor", { path, doc: plain() });
       // The file's order is now the editor's.
       doc.tests.forEach((t, i) => (t.orig = i));
       savedSnapshot = snapshot();

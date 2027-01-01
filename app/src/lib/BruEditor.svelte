@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { saveChecked } from "./secrets.svelte";
   import KvTable from "./KvTable.svelte";
   import ResponsePane from "./ResponsePane.svelte";
   import UrlInput from "./UrlInput.svelte";
@@ -70,7 +71,7 @@
   export async function save(): Promise<boolean> {
     if (!req) return false;
     try {
-      await invoke("save_bru", { path, request: req });
+      await saveChecked("save_bru", { path, request: req });
       savedSnapshot = JSON.stringify(req);
       onmessage("Saved.");
       onsaved();

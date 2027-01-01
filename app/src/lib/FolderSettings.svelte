@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { saveChecked } from "./secrets.svelte";
   import KvTable from "./KvTable.svelte";
   import AuthExtra from "./AuthExtra.svelte";
   import type { FolderSettings, SettingsOpened } from "./types";
@@ -53,13 +54,13 @@
   export async function save(): Promise<boolean> {
     if (!settings) return true;
     try {
-      await invoke("save_folder_settings", { dir, settings: $state.snapshot(settings) });
+      await saveChecked("save_folder_settings", { dir, settings: $state.snapshot(settings) });
       saved = JSON.stringify(settings);
       onmessage("Saved");
       onsaved();
       return true;
     } catch (e) {
-      onmessage(String(e), true);
+      onmessage(`Not saved: ${e}`, true);
       return false;
     }
   }

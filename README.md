@@ -136,6 +136,11 @@ a script be an external command in any language. See
 browser with PKCE, client credentials and password; the token fetched
 once) and AWS Signature v4, set on a request, folder or collection. See [docs/auth.md](docs/auth.md).
 
+**Secrets stay out of git**: a `.env` file gives `{{process.env.NAME}}`
+in every format, `hermetic secrets` finds passwords, tokens and keys
+written into a collection (for a pre-commit hook or CI), and the app asks
+before saving one. See [docs/secrets.md](docs/secrets.md).
+
 **Coming from Postman, Insomnia or Hoppscotch?** `hermetic import` (or
 **Import…** in the app) turns their collections and environments, a HAR
 file from the browser, or an OpenAPI description into a Bruno collection,

@@ -282,6 +282,15 @@ impl TestFile {
             .with_context(|| format!("invalid test file {}", path.display()))?;
         // In a collection: what hermetic.toml and folder.toml files set.
         crate::toml_collection::inherit(&mut file, path)?;
+        // A .env file beside it (or above) gives {{process.env.NAME}}.
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        let mut vars = crate::secrets::env_vars(dir)?;
+        vars.extend(std::mem::take(&mut file.vars));
+        file.vars = vars;
         Ok(file)
     }
 

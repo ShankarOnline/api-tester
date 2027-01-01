@@ -157,8 +157,10 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 - [x] **OAuth 2 sign-in in the browser**: the authorization code grant,
       with PKCE; tokens kept in the user's cache folder and refreshed. See
       [docs/auth.md](docs/auth.md#signing-in-in-the-browser).
-- [ ] **Secrets never land in git**: the OS keychain and a git-ignored local
-      secrets file, with a warning before a secret-looking value is saved
+- [x] **Secrets never land in git**: a git-ignored `.env` file in every
+      format, `hermetic secrets` to find secrets written out, and the app
+      asks before saving one. See [docs/secrets.md](docs/secrets.md).
+- [ ] Secrets from the OS keychain (`{{keychain.NAME}}`)
 
 ## Then: v0.8 to v1.0
 

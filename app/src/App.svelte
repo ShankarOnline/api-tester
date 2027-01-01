@@ -9,6 +9,8 @@
   import TestsView from "./lib/TestsView.svelte";
   import CollectionView from "./lib/CollectionView.svelte";
   import About from "./lib/About.svelte";
+  import SecretsAsk from "./lib/SecretsAsk.svelte";
+  import { asking } from "./lib/secrets.svelte";
   import TextEditor from "./lib/TextEditor.svelte";
 
   /** Which screen shows: remembered between runs. */
@@ -292,6 +294,7 @@
   <CollectionView bind:this={collections} hidden={mode !== "collections"} />
   <TextEditor bind:this={editor} active={mode === "editor"} bind:unsaved onquit={quit} />
   {#if showAbout}<About onclose={() => (showAbout = false)} />{/if}
+  {#if asking.answer}<SecretsAsk />{/if}
 </div>
 
 <style>

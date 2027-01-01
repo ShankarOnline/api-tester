@@ -16,7 +16,7 @@
 # [test.webhook] checks the webhooks it sends.
 
 [vars]
-stripe_secret = "whsec_test_only_not_a_real_secret"
+stripe_secret = "whsec_test_only_not_a_real_secret" # hermetic:allow-secret
 
 [[test]]
 name = "a recorded webhook, re-signed for Stripe"

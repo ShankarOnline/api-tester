@@ -40,6 +40,17 @@ enum Command {
     /// Answer requests like an API would, from recorded responses (a
     /// --cassette file) or an OpenAPI description.
     Mock(MockArgs),
+    /// Look for secrets written out in a collection's files (passwords,
+    /// tokens, keys), and a .env file git would commit. Exits with 1 if
+    /// there are any: a check to run before committing, or in CI.
+    Secrets(SecretsArgs),
+}
+
+#[derive(Args)]
+struct SecretsArgs {
+    /// Files or folders to look in.
+    #[arg(default_value = ".")]
+    paths: Vec<PathBuf>,
 }
 
 #[derive(Args)]
@@ -243,6 +254,7 @@ async fn main() -> Result<ExitCode> {
         Command::Import(args) => import_files(args).map(|()| ExitCode::SUCCESS),
         Command::Replay(args) => replay(args).await,
         Command::Mock(args) => mock(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Secrets(args) => secrets(args),
     };
     match result {
         // The reader went away (e.g. `| head`): not an error for us.
@@ -316,6 +328,29 @@ async fn run_tests(mut args: TestArgs) -> Result<runner::Run> {
         writeln!(io::stdout(), "{what} {}\n", c.path.display())?;
     }
     suite_vars.extend(args.vars);
+    // A .env file git would commit: say so, once.
+    let mut warned = Vec::new();
+    for path in &args.files {
+        let dir = if path.is_dir() {
+            path.as_path()
+        } else {
+            path.parent().unwrap_or(std::path::Path::new("."))
+        };
+        let dir = if dir.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            dir
+        };
+        if let Some(env) = hermetic::secrets::unignored_env(dir)
+            && !warned.contains(&env)
+        {
+            eprintln!(
+                "Warning: {} isn't ignored by git, so its secrets would be committed: add .env to .gitignore",
+                env.display()
+            );
+            warned.push(env);
+        }
+    }
     let run = runner::run_files_seeing(
         &args.files,
         runner::RunOptions {
@@ -359,6 +394,43 @@ async fn mock(args: MockArgs) -> Result<()> {
         source.size()
     );
     hermetic::mock::serve(hermetic::mock::Mock::new(source), addr, !args.quiet).await
+}
+
+/// `hermetic secrets`: lists what looks like a secret written out.
+fn secrets(args: SecretsArgs) -> Result<ExitCode> {
+    let mut out = io::stdout();
+    let mut count = 0;
+    for path in &args.paths {
+        if !path.exists() {
+            anyhow::bail!("{} doesn't exist", path.display());
+        }
+        for (file, found) in hermetic::secrets::scan_tree(path) {
+            writeln!(out, "{}:{}: {}", file.display(), found.line, found.what)?;
+            count += 1;
+        }
+        let dir = if path.is_dir() {
+            path.as_path()
+        } else {
+            path.parent().unwrap_or(std::path::Path::new("."))
+        };
+        if let Some(env) = hermetic::secrets::unignored_env(dir) {
+            writeln!(
+                out,
+                "{}: not ignored by git (add .env to .gitignore)",
+                env.display()
+            )?;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        writeln!(out, "No secrets written out.")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    writeln!(
+        out,
+        "\n{count} to look at. Keep a secret out of git by putting it in a .env file (NAME=value) and writing {{{{process.env.NAME}}}} in its place."
+    )?;
+    Ok(ExitCode::FAILURE)
 }
 
 /// `hermetic import`: makes a Bruno collection from other tools' files.
