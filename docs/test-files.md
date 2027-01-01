@@ -165,8 +165,35 @@ failure on purpose, check `errors` yourself and that rule steps aside:
 expect.json = { "/errors/0/message" = "Not signed in" }
 ```
 
-GraphQL requests in Bruno, OpenCollection and `.http` files are sent too;
-there, check `errors` with an assertion.
+The same rule holds for GraphQL requests in Bruno, OpenCollection and
+`.http` files: see [bruno.md](bruno.md#graphql-and-websocket) and
+[http.md](http.md#websocket-and-graphql).
+
+### Subscriptions
+
+A `graphql` test whose URL starts `ws://` or `wss://` is a subscription.
+Hermetic connects, subscribes, waits for `receive` results (1 if left
+out) for up to `wait_ms` (5000), and stops:
+
+```toml
+[[test]]
+name = "price changes"
+url = "ws://localhost:3000/graphql"
+graphql = "subscription($sku: String) { price(sku: $sku) { pence } }"
+variables = { sku = "tea" }
+receive = 2
+expect.json = { "/0/data/price/pence" = 450, "$[1].data.price.pence" = 475 }
+```
+
+The body is a JSON list of the results, each shaped like an ordinary
+GraphQL response (`{"data": ...}`), so `/0/data/...` is in the first
+one. The test fails if the subscription ends before `receive` results
+have come, or if the server sends an error (it is the last thing in the
+list, as `{"errors": [...]}`), unless the test checks `errors` itself.
+
+Hermetic speaks both protocols servers use for this,
+`graphql-transport-ws` and the older `graphql-ws`, and takes the one the
+server picks. Subscriptions need Hermetic 1.1.
 
 ## WebSocket
 
@@ -194,6 +221,10 @@ text otherwise. So `/0/type` is the first message's `type`, and
 
 The test fails if the server can't be reached, closes before `receive`
 messages have come, or takes longer than `wait_ms`.
+
+WebSocket requests in Bruno, OpenCollection and `.http` files run the
+same way: see [bruno.md](bruno.md#graphql-and-websocket) and
+[http.md](http.md#websocket-and-graphql).
 
 ## Scripts
 

@@ -736,13 +736,51 @@ fn test_failures(out: &script::Output) -> impl Iterator<Item = String> + '_ {
 /// reasons under `errors`: so a `graphql` test fails on them, unless it
 /// checks `errors` itself (a test of a failure).
 fn graphql_errors(case: &TestCase, response: &Response) -> Option<String> {
-    case.graphql.as_ref()?;
-    let checked = |key: &String| key.starts_with("/errors") || key.starts_with("$.errors");
-    if case.expect.json.keys().any(checked) {
+    if !case.is_graphql {
+        return None;
+    }
+    // A test that looks at `errors` is judging them itself: in a check
+    // (`/errors/0/message`, or `/0/errors` for a subscription's first
+    // result), and in the other formats an assertion, a saved value or
+    // the request's own script.
+    let pointer = |key: &str| {
+        let key = key.strip_prefix('$').unwrap_or(key);
+        let rest = match key.strip_prefix('[') {
+            Some(index) => index.split_once(']').map_or(key, |(_, rest)| rest),
+            None => match key.strip_prefix('/') {
+                Some(first) if first.starts_with(|c: char| c.is_ascii_digit()) => {
+                    first.find('/').map_or(key, |at| &first[at..])
+                }
+                _ => key,
+            },
+        };
+        rest.starts_with("/errors") || rest.starts_with(".errors")
+    };
+    let own = |script: &&crate::script::Script| script.origin.is_empty();
+    let checked = case.expect.json.keys().any(|key| pointer(key))
+        || case.graphql.is_none()
+            && (case.asserts.iter().any(|a| a.lhs.contains("errors"))
+                || case.save_from.values().any(|from| {
+                    matches!(from, crate::assert::Expr::Body(keys) if keys.iter().any(|k| k == "errors"))
+                })
+                || case
+                    .scripts
+                    .post
+                    .iter()
+                    .chain(&case.scripts.tests)
+                    .filter(own)
+                    .any(|script| script.code.contains("errors")));
+    if checked {
         return None;
     }
     let body: Value = serde_json::from_str(&response.body).ok()?;
-    let errors = body.get("errors")?.as_array()?;
+    // A subscription's body is a list of results: the first with errors.
+    let errors = match &body {
+        Value::Array(results) => results
+            .iter()
+            .find_map(|r| r.get("errors")?.as_array().filter(|e| !e.is_empty()))?,
+        _ => body.get("errors")?.as_array()?,
+    };
     let first = errors.first()?;
     let message = first["message"].as_str().unwrap_or("(no message)");
     Some(match errors.len() {
@@ -938,6 +976,10 @@ pub fn prepare(case: &TestCase) -> Result<Prepared> {
             .collect(),
         receive: case.receive.unwrap_or(1),
         wait: Duration::from_millis(case.wait_ms.unwrap_or(5000)),
+        // GraphQL over a WebSocket is a subscription.
+        subscribe: case
+            .is_graphql
+            .then(|| String::from_utf8_lossy(body.as_deref().unwrap_or_default()).into_owned()),
     });
     let body = match &websocket {
         Some(plan) if body.is_some() || plan.send.is_empty() => body,
@@ -1937,6 +1979,171 @@ expect.status = 200
             },
             "{output}"
         );
+    }
+
+    /// WebSocket requests, GraphQL subscriptions and GraphQL's `errors`
+    /// rule, in Bruno, OpenCollection and `.http` files.
+    #[tokio::test]
+    async fn websocket_and_graphql_in_every_format() {
+        use axum::Router;
+        use axum::routing::post;
+        async fn graphql(body: String) -> &'static str {
+            if body.contains("fail") {
+                r#"{"errors":[{"message":"Not signed in"}]}"#
+            } else {
+                r#"{"data":{"ok":true}}"#
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/graphql", post(graphql));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let vars: Vars = [
+            ("ws", crate::websocket::tests::serve_echo().await),
+            (
+                "gql",
+                crate::websocket::tests::serve_graphql("graphql-transport-ws").await,
+            ),
+            ("http", http),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), Value::from(v)))
+        .collect();
+        let root = std::env::temp_dir().join(format!("hermetic-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        async fn run_dir(dir: &std::path::Path, vars: &Vars) -> (Tally, String, Vec<String>) {
+            let file = TestFile::load_any(dir).unwrap();
+            let mut out = Vec::new();
+            let tally = run_file(&Client::new(), &file, vars, &mut out)
+                .await
+                .unwrap();
+            (tally, String::from_utf8(out).unwrap(), file.notes)
+        }
+
+        // Bruno: a `ws` request with two messages, a subscription, and
+        // GraphQL requests whose response has errors.
+        write(
+            "bru/bruno.json",
+            r#"{ "version": "1", "name": "w", "type": "collection" }"#,
+        );
+        write(
+            "bru/1 Chat.bru",
+            "meta {\n  name: Chat\n  type: ws\n  seq: 1\n}\n\nws {\n  url: {{ws}}/chat\n  body: ws\n  auth: none\n}\n\nheaders {\n  x-room: lobby\n}\n\nbody:ws {\n  name: message 1\n  type: json\n  content: '''\n    {\n      \"join\": \"{{room}}\"\n    }\n  '''\n}\n\nbody:ws {\n  name: message 2\n  type: text\n  content: '''\n    hello\n  '''\n}\n\nvars:pre-request {\n  room: lobby\n}\n\nassert {\n  res.status: eq 101\n  res.body[0].echo.join: eq lobby\n  res.body[1].echo: eq hello\n}\n",
+        );
+        write(
+            "bru/2 Count.bru",
+            "meta {\n  name: Count\n  type: graphql\n  seq: 2\n}\n\npost {\n  url: {{gql}}/graphql\n  body: graphql\n  auth: none\n  receive: 2\n}\n\nbody:graphql {\n  subscription($to: Int) { count(to: $to) }\n}\n\nbody:graphql:vars {\n  {\"to\": 3}\n}\n\nassert {\n  res.body[1].data.count: eq 2\n}\n",
+        );
+        let query = |seq: u8, name: &str, query: &str, assert: &str| {
+            format!(
+                "meta {{\n  name: {name}\n  type: graphql\n  seq: {seq}\n}}\n\npost {{\n  url: {{{{http}}}}/graphql\n  body: graphql\n  auth: none\n}}\n\nbody:graphql {{\n  {query}\n}}\n\nassert {{\n  {assert}\n}}\n"
+            )
+        };
+        write(
+            "bru/3 Fine.bru",
+            &query(3, "Fine", "{ ok }", "res.body.data.ok: eq true"),
+        );
+        write(
+            "bru/4 Errors.bru",
+            &query(4, "Errors", "{ fail }", "res.status: eq 200"),
+        );
+        write(
+            "bru/5 Meant.bru",
+            &query(
+                5,
+                "Meant",
+                "{ fail }",
+                "res.body.errors[0].message: eq Not signed in",
+            ),
+        );
+        let (tally, out, notes) = run_dir(&root.join("bru"), &vars).await;
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!((tally.passed, tally.failed), (4, 1), "{out}");
+        assert!(
+            out.contains("✗ Errors")
+                && out.contains("graphql: the response has an error: Not signed in"),
+            "{out}"
+        );
+
+        // OpenCollection YAML: the same WebSocket request.
+        write(
+            "yml/opencollection.yml",
+            "opencollection: 1.0.0\ninfo:\n  name: w\n",
+        );
+        write(
+            "yml/Chat.yml",
+            "info:\n  name: Chat\n  type: websocket\n  seq: 1\n\nwebsocket:\n  url: \"{{ws}}\"\n  message:\n    - title: one\n      message:\n        type: text\n        data: hello\n    - title: two\n      message:\n        type: json\n        data: |-\n          {\n            \"n\": 1\n          }\n  auth: inherit\n\nruntime:\n  assertions:\n    - expression: res.body[0].echo\n      operator: eq\n      value: hello\n    - expression: res.body[1].echo.n\n      operator: eq\n      value: \"1\"\n\nsettings:\n  timeout: 0\n  keepAliveInterval: 0\n",
+        );
+        write(
+            "yml/One.yml",
+            "info:\n  name: One\n  type: websocket\n  seq: 2\n\nwebsocket:\n  url: \"{{ws}}\"\n  message:\n    type: text\n    data: only\n\nruntime:\n  assertions:\n    - expression: res.body[0].echo\n      operator: eq\n      value: only\n",
+        );
+        let (tally, out, notes) = run_dir(&root.join("yml"), &vars).await;
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!((tally.passed, tally.failed), (2, 0), "{out}");
+
+        // A .http file: JetBrains' WEBSOCKET and GRAPHQL requests.
+        write(
+            "http/ws.http",
+            "# @assert res.status eq 101\n# @assert res.body[0].echo eq hello\n# @assert res.body[1].echo.n eq 1\nWEBSOCKET {{ws}}/chat\n\nhello\n=== wait-for-server\n{\n  \"n\": 1\n}\n\n### Count\n# @receive 2\n# @assert res.body[1].data.count eq 2\nGRAPHQL {{gql}}\n\nsubscription($to: Int) { count(to: $to) }\n\n{\"to\": 3}\n\n### Errors\nGRAPHQL {{http}}/graphql\n\n{ fail }\n\n### Meant\n# @assert res.body.errors[0].message eq Not signed in\nPOST {{http}}/graphql\nX-Request-Type: GraphQL\n\n{ fail }\n",
+        );
+        let (tally, out, notes) = run_dir(&root.join("http/ws.http"), &vars).await;
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!((tally.passed, tally.failed), (3, 1), "{out}");
+        assert!(
+            out.contains("✗ Errors") && out.contains("graphql: the response has an error"),
+            "{out}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn graphql_subscription_in_a_file() {
+        let base = crate::websocket::tests::serve_graphql("graphql-ws").await;
+        let (tally, output) = run(
+            r#"
+            [[test]]
+            name = "count"
+            url = "{{base}}/graphql"
+            graphql = "subscription($to: Int) { count(to: $to) }"
+            variables = { to = 3 }
+            receive = 3
+            expect.status = 101
+            expect.json = { "/0/data/count" = 1, "$[2].data.count" = 3 }
+            save = { last = "/2/data/count" }
+
+            [[test]]
+            name = "an error fails it"
+            url = "{{base}}/graphql"
+            graphql = "subscription { fail }"
+
+            [[test]]
+            name = "unless it is what's checked"
+            url = "{{base}}/graphql"
+            graphql = "subscription { fail }"
+            expect.json = { "/0/errors/0/message" = "Not signed in" }
+
+            [[test]]
+            name = "too few"
+            url = "{{base}}/graphql"
+            graphql = "subscription($to: Int) { count(to: $to) }"
+            variables = { to = "{{last}}" }
+            receive = 5
+            "#,
+            &base,
+        )
+        .await;
+        assert_eq!((tally.passed, tally.failed), (2, 2), "{output}");
+        assert!(
+            output.contains("graphql: the response has an error: Not signed in"),
+            "{output}"
+        );
+        assert!(output.contains("ended after 3 of 5 result(s)"), "{output}");
     }
 
     #[tokio::test]

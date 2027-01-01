@@ -281,7 +281,7 @@ pub fn to_bru(text_in: &str) -> Result<BruFile> {
         "http" | "graphql" => request(&doc, &kind, &mut blocks),
         // Kinds Hermetic doesn't send: a block that says what it is.
         "grpc" => blocks.push(Block::new("grpc", Body::Dict(Vec::new()))),
-        "websocket" => blocks.push(Block::new("ws", Body::Dict(Vec::new()))),
+        "websocket" => websocket(&doc, &mut blocks),
         // The collection itself, or a folder.
         _ => shared(doc.get("request"), &mut blocks),
     }
@@ -289,6 +289,57 @@ pub fn to_bru(text_in: &str) -> Result<BruFile> {
     let mut file = BruFile::default();
     file.blocks = blocks;
     Ok(file)
+}
+
+/// A WebSocket request as Bruno's `.bru` has it: a `ws` block, and a
+/// `body:ws` block for each message.
+fn websocket(doc: &Value, blocks: &mut Vec<Block>) {
+    let ws = doc.get("websocket").cloned().unwrap_or(Value::Null);
+    let (auth_mode, auth_block) = auth(ws.get("auth"));
+    let mut pairs = vec![
+        Pair::new("url", text(ws.get("url"))),
+        Pair::new("body", "ws"),
+        Pair::new("auth", auth_mode.as_str()),
+    ];
+    // Hermetic's own: how many messages to wait for.
+    if let Some(receive) = ws.get("receive").filter(|r| r.is_number()) {
+        pairs.push(Pair::new("receive", receive.to_string()));
+    }
+    blocks.push(Block::new("ws", Body::Dict(pairs)));
+    blocks.extend(dict("headers", rows(list(ws.get("headers")))));
+    blocks.extend(auth_block);
+    // One message (`type`, `data`), or a list of titled ones.
+    let one;
+    let messages: &[Value] = match ws.get("message") {
+        Some(Value::Array(items)) => items,
+        Some(message) if message.is_object() => {
+            one = [message.clone()];
+            &one
+        }
+        _ => &[],
+    };
+    for (i, item) in messages.iter().enumerate() {
+        let message = item.get("message").unwrap_or(item);
+        let title = match text(item.get("title")) {
+            t if t.is_empty() => format!("message {}", i + 1),
+            t => t,
+        };
+        blocks.push(Block::new(
+            "body:ws",
+            Body::Dict(vec![
+                Pair::new("name", title),
+                Pair::new("type", text(message.get("type"))),
+                Pair::new("content", text(message.get("data"))),
+            ]),
+        ));
+    }
+    if let Some(timeout) = get(doc, &["settings", "timeout"]).filter(|t| t.is_number()) {
+        blocks.push(Block::new(
+            "settings",
+            Body::Dict(vec![Pair::new("timeout", timeout.to_string())]),
+        ));
+    }
+    runtime(doc, blocks);
 }
 
 fn request(doc: &Value, kind: &str, blocks: &mut Vec<Block>) {
@@ -318,6 +369,11 @@ fn request(doc: &Value, kind: &str, blocks: &mut Vec<Block>) {
         Pair::new("body", body_mode.as_str()),
     ];
     http_pairs.push(Pair::new("auth", auth_mode.as_str()));
+    // Hermetic's own, for a GraphQL subscription: how many results to
+    // wait for.
+    if let Some(receive) = http.get("receive").filter(|r| r.is_number()) {
+        http_pairs.push(Pair::new("receive", receive.to_string()));
+    }
     let standard = [
         "get", "post", "put", "delete", "patch", "options", "head", "connect", "trace",
     ]
@@ -363,7 +419,18 @@ fn request(doc: &Value, kind: &str, blocks: &mut Vec<Block>) {
         }
         _ => {}
     }
+    if let Some(timeout) = get(doc, &["settings", "timeout"]).filter(|t| t.is_number()) {
+        blocks.push(Block::new(
+            "settings",
+            Body::Dict(vec![Pair::new("timeout", timeout.to_string())]),
+        ));
+    }
+    runtime(doc, blocks);
+}
 
+/// What runs around a request (`runtime:`): variables, assertions and
+/// scripts.
+fn runtime(doc: &Value, blocks: &mut Vec<Block>) {
     let runtime = doc.get("runtime");
     blocks.extend(dict(
         "vars:pre-request",

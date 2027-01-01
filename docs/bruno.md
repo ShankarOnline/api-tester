@@ -52,6 +52,8 @@ requests as `.yml` files there.
 | Headers in `collection.bru`, `folder.bru` and the request; `~` turns one off | Inherited and merged; the closest wins |
 | Auth: none, inherit, Basic, Bearer, API key (header or query) | Sent |
 | Bodies: JSON, text, XML, SPARQL, form URL-encoded, GraphQL (with variables) | Sent, with the right `Content-Type` |
+| GraphQL requests | A response with `errors` fails; with a `ws://` URL, a subscription (see [below](#graphql-and-websocket)) |
+| WebSocket requests (`type: ws`, or `type: websocket` in YAML) | Connected, their messages sent, the answers checked (see [below](#graphql-and-websocket)) |
 | Variables: collection, folder and request `vars:pre-request`, with `@number`, `@boolean` and `@object` types | Yes, the request's over the folder's over the collection's |
 | Environments in `environments/*.bru` or `environments/*.yml` | `--env NAME`, or the picker in the app |
 | `{{process.env.NAME}}`, and a `.env` file next to `bruno.json` | Read from the `.env` file, then the real environment |
@@ -62,6 +64,80 @@ Assertions and post-response variables can read `res.status`,
 `res.body` with `.key`, `[0]`, `["key"]` and `.length` after it,
 `res.headers.name` (or `res.headers["name"]`), `res("path")`,
 `res.getStatus()`, `res.getBody()` and `res.getHeader("name")`.
+
+## GraphQL and WebSocket
+
+**A GraphQL request fails if the response has `errors`.** A GraphQL
+server answers 200 even when a query fails, so without this rule a broken
+query would pass. To test a failure on purpose, look at `errors` in an
+assertion, a post-response variable or the request's script, and the rule
+steps aside:
+
+```
+assert {
+  res.body.errors[0].message: eq Not signed in
+}
+```
+
+**A WebSocket request** connects, sends each of its messages in order,
+waits for the answers, and closes:
+
+```
+meta {
+  name: Join the lobby
+  type: ws
+  seq: 1
+}
+
+ws {
+  url: ws://localhost:3000/chat
+  body: ws
+  auth: inherit
+}
+
+body:ws {
+  name: message 1
+  type: json
+  content: '''
+    { "join": "{{room}}" }
+  '''
+}
+
+assert {
+  res.status: eq 101
+  res.body[0].type: eq welcome
+}
+```
+
+What comes back is checked like any response: the status is 101, the
+headers are the handshake's, and **the body is a JSON list of the
+messages received**, so `res.body[0]` is the first. Headers, auth,
+variables, assertions, scripts and tests work as for other requests.
+
+Hermetic waits for **one answer for each message sent** (one, if the
+request sends nothing), for up to 5 seconds. To change that:
+
+- `receive: 3` in the `ws` block waits for three messages. This key is
+  Hermetic's own. Bruno ignores it, and leaves it out if it saves the
+  file.
+- `timeout: 2000` in the `settings` block (Bruno's own setting, in
+  milliseconds) waits for up to 2 seconds. `0` means the usual 5.
+
+In OpenCollection YAML the same request is `type: websocket` with a
+`websocket:` section; `receive` goes in that section and `timeout` under
+`settings`.
+
+**A GraphQL subscription** is a GraphQL request whose URL starts `ws://`
+or `wss://`. Hermetic subscribes and waits for one result (or `receive:
+N` in the request's `post` block, `timeout` as above). The body is a JSON
+list of the results, each like an ordinary GraphQL response, so
+`res.body[0].data` is the first. Both protocols servers use
+(`graphql-transport-ws` and the older `graphql-ws`) work.
+
+In the app, a WebSocket request opens with its URL, headers, auth,
+checks and scripts to edit; its messages are kept as they are, so change
+those in the file or in Bruno. A WebSocket request in a YAML collection
+can be sent from the app but not saved from it yet.
 
 ## Not yet
 
@@ -79,7 +155,7 @@ request kinds below that it can't run yet, and runs everything else:
   EdgeGrid. Basic, Bearer, API key, Digest, OAuth 2 (client credentials
   and password) and AWS Signature v4 are sent: see [auth.md](auth.md).
 - **Bodies**: multipart forms and files.
-- **gRPC and WebSocket requests** are skipped.
+- **gRPC requests** are skipped.
 - Secret environment variables (`vars:secret`) live in the Bruno app, not
   in files: give them with `--var name=value`, or use
   `{{process.env.NAME}}` and a `.env` file that git ignores.

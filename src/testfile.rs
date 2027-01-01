@@ -254,6 +254,10 @@ pub struct TestCase {
     /// Digest, OAuth 2 or AWS Signature auth, done as it is sent.
     #[serde(skip)]
     pub auth: Option<crate::auth::Auth>,
+    /// A GraphQL request, whichever way its body was written: `errors`
+    /// in the response fail it, and with a `ws://` URL it subscribes.
+    #[serde(skip)]
+    pub is_graphql: bool,
     /// What Hermetic can't do yet for this request, told when it's loaded.
     #[serde(skip)]
     pub notes: Vec<String>,
@@ -375,6 +379,7 @@ impl TestFile {
             if let Some(post) = case.script.post.take() {
                 case.scripts.post.push(Script::new(post, ""));
             }
+            case.is_graphql = case.graphql.is_some();
             case.load_replay(dir)
                 .and_then(|()| case.read_auth())
                 .and_then(|()| case.validate())
@@ -559,6 +564,7 @@ impl TestCase {
             form: Vec::new(),
             basic_auth: None,
             auth: None,
+            is_graphql: false,
             notes: Vec::new(),
             auth_toml: None,
             script: ScriptToml::default(),

@@ -77,6 +77,8 @@ const ORDER: &[&str] = &[
     "connect",
     "trace",
     "http",
+    "grpc",
+    "ws",
     "params:query",
     "params:path",
     "headers",
@@ -100,6 +102,7 @@ const ORDER: &[&str] = &[
     "body:file",
     "body:graphql",
     "body:graphql:vars",
+    "body:ws",
     "vars:pre-request",
     "vars:post-response",
     "assert",
@@ -145,12 +148,18 @@ fn text(file: &BruFile, block: &str) -> String {
         .to_string()
 }
 
-/// The request's method block (`get { ... }`, or `http { method: ... }`).
+/// The request's method block (`get { ... }`, or `http { method: ... }`),
+/// or a WebSocket request's `ws` block.
 fn http_block(file: &BruFile) -> Option<&Block> {
     file.blocks
         .iter()
         .find(|b| METHODS.contains(&b.name.as_str()) || b.name == "http")
+        .or_else(|| file.block(WS))
 }
+
+/// The block of a WebSocket request, which the editor shows with the
+/// method "ws". Its messages (`body:ws` blocks) are kept as they are.
+const WS: &str = "ws";
 
 impl BruRequest {
     /// Reads the parts the editor shows. `fallback_name` is used when the
@@ -205,8 +214,16 @@ impl BruRequest {
         // The method block: its name is the method. A changed method moves
         // its keys to a block with the new name.
         let method = self.method.to_lowercase();
-        let standard = METHODS.contains(&method.as_str());
-        let wanted = if standard { method.as_str() } else { "http" };
+        // A WebSocket request stays one: its block has no method.
+        let ws = http_block(file).is_some_and(|b| b.name == WS);
+        let standard = ws || METHODS.contains(&method.as_str());
+        let wanted = if ws {
+            WS
+        } else if standard {
+            method.as_str()
+        } else {
+            "http"
+        };
         if let Some(block) = file
             .blocks
             .iter_mut()
@@ -515,6 +532,36 @@ mod tests {
         assert_eq!(
             BruRequest::read(&BruFile::parse(&text).unwrap(), "x").method,
             "put"
+        );
+    }
+
+    #[test]
+    fn websocket_requests_stay_websocket() {
+        let text = "meta {\n  name: Chat\n  type: ws\n  seq: 1\n}\n\nws {\n  url: ws://localhost:3000/chat\n  body: ws\n  auth: inherit\n}\n\nbody:ws {\n  name: message 1\n  type: text\n  content: '''\n    hello\n  '''\n}\n";
+        let mut file = BruFile::parse(text).unwrap();
+        let mut r = BruRequest::read(&file, "Chat");
+        assert_eq!(
+            (r.method.as_str(), r.url.as_str(), r.body_mode.as_str()),
+            ("ws", "ws://localhost:3000/chat", "ws")
+        );
+        // Unchanged: the same text.
+        r.apply(&mut file);
+        assert_eq!(file.to_bru(), text);
+        // The URL, a header and a check can be edited; the messages stay.
+        r.url = "ws://localhost:3000/lobby".into();
+        let kv = |name: &str, value: &str| Kv {
+            name: name.into(),
+            value: value.into(),
+            enabled: true,
+            description: String::new(),
+        };
+        r.headers.push(kv("x-room", "lobby"));
+        r.asserts.push(kv("res.status", "eq 101"));
+        r.apply(&mut file);
+        let out = file.to_bru();
+        assert_eq!(
+            out,
+            "meta {\n  name: Chat\n  type: ws\n  seq: 1\n}\n\nws {\n  url: ws://localhost:3000/lobby\n  body: ws\n  auth: inherit\n}\n\nheaders {\n  x-room: lobby\n}\n\nbody:ws {\n  name: message 1\n  type: text\n  content: '''\n    hello\n  '''\n}\n\nassert {\n  res.status: eq 101\n}\n"
         );
     }
 

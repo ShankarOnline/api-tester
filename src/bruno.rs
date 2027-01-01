@@ -285,7 +285,8 @@ pub struct Node {
     pub path: PathBuf,
     /// "folder" or "request".
     pub kind: &'static str,
-    /// For a request: GET, POST... (or GRPC, WS for kinds not sent yet).
+    /// For a request: GET, POST..., WS for a WebSocket request, or GRPC (not
+    /// sent yet).
     pub method: Option<String>,
     pub children: Vec<Node>,
 }
@@ -609,20 +610,29 @@ fn request(
     const METHODS: [&str; 9] = [
         "get", "post", "put", "delete", "patch", "options", "head", "connect", "trace",
     ];
-    let http = file
-        .blocks
-        .iter()
-        .find(|b| METHODS.contains(&b.name.as_str()) || b.name == "http");
-    let Some(http) = http.filter(|_| {
-        matches!(
-            kind.as_str(),
-            "http" | "http-request" | "graphql" | "graphql-request"
-        )
-    }) else {
+    // A WebSocket request: a `ws` block, and its messages in `body:ws`
+    // blocks.
+    let is_ws = matches!(kind.as_str(), "ws" | "ws-request" | "websocket");
+    let http = if is_ws {
+        file.block("ws")
+    } else {
+        file.blocks
+            .iter()
+            .find(|b| METHODS.contains(&b.name.as_str()) || b.name == "http")
+            .filter(|_| {
+                matches!(
+                    kind.as_str(),
+                    "http" | "http-request" | "graphql" | "graphql-request"
+                )
+            })
+    };
+    let Some(http) = http else {
         notes.push(format!("{name}: {kind} requests are not sent yet; skipped"));
         return Ok(None);
     };
-    let method = if http.name == "http" {
+    let method = if is_ws {
+        "GET".to_string()
+    } else if http.name == "http" {
         http.get("method").unwrap_or_else(|| "GET".into())
     } else {
         http.name.clone()
@@ -680,7 +690,31 @@ fn request(
             headers.push(("Content-Type".into(), ct.into()));
         }
     };
+    // How many messages (or subscription results) to wait for, and for
+    // how long: `receive` in the request's block is Hermetic's own key,
+    // and `timeout` (milliseconds) in `settings` is Bruno's.
+    let receive = http.get("receive").and_then(|n| n.trim().parse().ok());
+    let wait_ms = file
+        .block("settings")
+        .and_then(|s| s.get("timeout"))
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0);
+    let to_socket = |url: &str| crate::websocket::is_websocket(url);
     match mode.as_str() {
+        _ if is_ws => {
+            let messages: Vec<Value> = file
+                .blocks
+                .iter()
+                .filter(|b| b.name == "body:ws")
+                .filter_map(|b| b.get("content"))
+                .filter(|content| !content.trim().is_empty())
+                .map(Value::from)
+                .collect();
+            // An answer to each message, unless it says how many.
+            case.receive = Some(receive.unwrap_or(messages.len().max(1)));
+            case.wait_ms = wait_ms;
+            case.send = messages;
+        }
         "none" => {}
         "json" => {
             case.body = text_of("body:json");
@@ -714,6 +748,13 @@ fn request(
                 variables.as_deref().unwrap_or("{}")
             ));
             content_type(&mut headers, "application/json");
+            // `errors` in the response fail it; to a ws:// URL, it's a
+            // subscription.
+            case.is_graphql = true;
+            case.receive = receive;
+            if to_socket(&case.url) {
+                case.wait_ms = wait_ms;
+            }
         }
         other => own_notes.push(format!(
             "{other} bodies are not sent yet; sent without a body"
@@ -857,7 +898,7 @@ mod tests {
                 ),
                 (
                     "Stream.bru",
-                    "meta {\n  name: Stream\n  type: ws\n  seq: 9\n}\n\nws {\n  url: ws://localhost\n}\n",
+                    "meta {\n  name: Stream\n  type: grpc\n  seq: 9\n}\n\ngrpc {\n  url: localhost:50051\n}\n",
                 ),
             ],
         )
@@ -909,6 +950,45 @@ mod tests {
             load(&dir.0.join("users/Get user.yml")).unwrap().tests.len(),
             1
         );
+    }
+
+    /// Bruno's own WebSocket fixtures (`.bru` and YAML) load as tests
+    /// that send their messages.
+    #[test]
+    fn bruno_websocket_fixtures() {
+        let Ok(root) = std::env::var("BRUNO_E2E") else {
+            return;
+        };
+        let out = std::process::Command::new("grep")
+            .args([
+                "-rlE",
+                "type: (ws|websocket)$",
+                "--include=*.bru",
+                "--include=*.yml",
+            ])
+            .arg(format!("{root}/websockets"))
+            .output()
+            .unwrap();
+        let mut seen = 0;
+        for path in String::from_utf8_lossy(&out.stdout).lines() {
+            let path = Path::new(path);
+            if find_root(path).is_none() {
+                continue;
+            }
+            let file = load(path).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+            assert!(
+                file.notes.is_empty(),
+                "{}: {:?}",
+                path.display(),
+                file.notes
+            );
+            let case = &file.tests[0];
+            assert!(case.url.contains("ws"), "{}", path.display());
+            assert!(!case.send.is_empty(), "{}", path.display());
+            assert_eq!(case.receive, Some(case.send.len()), "{}", path.display());
+            seen += 1;
+        }
+        assert!(seen >= 10, "only {seen} WebSocket fixtures found");
     }
 
     #[test]
@@ -965,7 +1045,7 @@ mod tests {
         assert!(
             file.notes
                 .iter()
-                .any(|n| n.contains("ws requests are not sent yet")),
+                .any(|n| n.contains("grpc requests are not sent yet")),
             "{:?}",
             file.notes
         );
@@ -1011,7 +1091,7 @@ mod tests {
             names,
             [
                 ("Login", Some("POST")),
-                ("Stream", Some("WS")),
+                ("Stream", Some("GRPC")),
                 ("Users", None)
             ]
         );

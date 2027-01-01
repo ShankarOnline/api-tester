@@ -303,6 +303,9 @@
             {:else}
               <p class="hint">Put <code>:name</code> in the path (like <code>/users/:id</code>) for a path parameter.</p>
             {/if}
+          {:else if tab === "body" && req.body_mode === "ws"}
+            <p class="hint">A WebSocket request. Hermetic connects, sends the messages in the file in order, and waits for an answer to each. The answers are checked as a JSON list: <code>res.body[0]</code> is the first.</p>
+            <p class="hint">The messages are kept as they are here: change them in the file, or in Bruno.</p>
           {:else if tab === "body"}
             <label class="mode">Body
               <select bind:value={req.body_mode}>
@@ -316,6 +319,7 @@
               {#if req.body_mode === "graphql"}
                 <h4>Variables</h4>
                 <textarea bind:value={req.graphql_vars} rows="5" spellcheck="false" aria-label="GraphQL variables" placeholder={'{ "id": "{{id}}" }'}></textarea>
+                <p class="hint">A response with <code>errors</code> fails, unless a check looks at <code>errors</code>. With a <code>ws://</code> URL this is a subscription, and the results come back as a JSON list.</p>
               {/if}
             {:else if req.body_mode === "formUrlEncoded"}
               <KvTable bind:rows={req.form} label="Form fields" />

@@ -47,6 +47,9 @@ Authorization: Bearer {{login.response.body.$.token}}
   password`, REST Client's `AWS id secret region:.. service:..`, and
   JetBrains' OAuth 2 settings with `{{$auth.token("name")}}`. See
   [auth.md](auth.md#in-http-files).
+- **WebSocket and GraphQL requests**, as JetBrains writes them:
+  `WEBSOCKET ws://...` and `GRAPHQL url`. See
+  [below](#websocket-and-graphql).
 - **`curl` commands** instead of a request line.
 - **File variables**: `@name = value` lines, used as `{{name}}`, or
   `{{%name}}` for the value URL-encoded. A value may use other variables,
@@ -101,6 +104,61 @@ POST {{base}}/users
 
 Each is an expression, an operator and (for most operators) a value. See
 the operators in [docs/bruno.md](bruno.md).
+
+## WebSocket and GraphQL
+
+A **GraphQL** request is `GRAPHQL url` (JetBrains), or a POST with the
+header `X-Request-Type: GraphQL` (REST Client). The body is the query
+and, after a blank line, its variables as JSON:
+
+```http
+GRAPHQL {{host}}/graphql
+
+query User($id: ID!) {
+  user(id: $id) { name }
+}
+
+{"id": "{{user_id}}"}
+```
+
+A GraphQL server answers 200 even when a query fails, with the reasons
+under `errors`. So the request **fails if the response has `errors`**,
+unless one of its checks (an `# @assert`, or its response handler) looks
+at `errors` itself.
+
+A **WebSocket** request is `WEBSOCKET ws://...` (JetBrains). The body is
+the messages to send, with a line of `===` between them:
+
+```http
+# @assert res.status eq 101
+# @assert res.body[0].type eq welcome
+WEBSOCKET ws://localhost:3000/chat
+Authorization: Bearer {{token}}
+
+{ "join": "lobby" }
+=== wait-for-server
+hello
+```
+
+Hermetic connects, sends the messages in order, waits for the answers,
+and closes. What comes back is checked like any response: the status is
+101, and **the body is a JSON list of the messages received**, so
+`res.body[0]` is the first.
+
+It waits for one answer for each message sent (or for each `===
+wait-for-server` line, if there are more of those), for up to 5 seconds.
+Two comments above the request line change that, and the editors read
+them as plain comments:
+
+```http
+# @receive 3
+# @wait_ms 2000
+```
+
+A `GRAPHQL` request to a `ws://` URL is a **subscription**: Hermetic
+subscribes and waits for one result (or `# @receive N`). The body is a
+JSON list of the results, each like an ordinary GraphQL response, so
+`res.body[0].data` is the first.
 
 ## In the desktop app
 

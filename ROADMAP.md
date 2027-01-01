@@ -203,6 +203,19 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       `AWS` header and JetBrains' OAuth 2 settings with
       `{{$auth.token("name")}}`; all edited on the app's Auth tab. See
       [docs/auth.md](docs/auth.md).
+- [x] **WebSocket requests in every format**: Bruno's `ws` requests
+      (`.bru` and OpenCollection YAML) and JetBrains' `WEBSOCKET` requests
+      in `.http` files connect, send their messages and have the answers
+      checked, as `.toml` tests do. See
+      [docs/bruno.md](docs/bruno.md#graphql-and-websocket) and
+      [docs/http.md](docs/http.md#websocket-and-graphql).
+- [x] **GraphQL the same everywhere**: a response with `errors` fails
+      the request in Bruno, OpenCollection and `.http` files too (unless
+      it checks `errors` itself), and JetBrains' `GRAPHQL url` requests
+      are read
+- [x] **GraphQL subscriptions**: a GraphQL request to a `ws://` URL
+      subscribes and checks the results, in every format
+      (`graphql-transport-ws` and the older `graphql-ws`)
 
 ## Next
 
@@ -211,7 +224,6 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       ([Code signing policy](docs/code-signing-policy.md))
 - [ ] gRPC requests (they need the service's `.proto` files or server
       reflection)
-- [ ] WebSocket and GraphQL subscriptions in Bruno collections
 
 ## IDE plugins
 

@@ -33,6 +33,9 @@
 //! - Environments from `http-client.env.json` (and
 //!   `http-client.private.env.json`) and from VS Code's
 //!   `rest-client.environmentVariables` setting, with `$shared`.
+//! - JetBrains' `WEBSOCKET ws://...` requests (messages separated by
+//!   `===` lines) and `GRAPHQL url` requests; a GraphQL request to a
+//!   `ws://` URL is a subscription.
 //! - Auth: `Authorization: Basic user password`, `Digest user password`
 //!   and `AWS id secret region:.. service:..` (REST Client), and
 //!   `{{$auth.token("id")}}` with OAuth 2 settings in an environment
@@ -84,7 +87,21 @@ const METHODS: &[&str] = &[
     "MKCALENDAR",
     "ACL",
     "SEARCH",
+    // JetBrains': a WebSocket, and a GraphQL query or subscription.
+    "WEBSOCKET",
+    "GRAPHQL",
 ];
+
+/// The line between two messages of a `WEBSOCKET` request (JetBrains):
+/// `===`, or `=== wait-for-server` to wait for a message first.
+fn message_break(line: &str) -> Option<bool> {
+    let rest = line.trim().strip_prefix("===")?;
+    match rest.trim() {
+        "" => Some(false),
+        "wait-for-server" => Some(true),
+        _ => None,
+    }
+}
 
 /// A whole file: its requests and file variables.
 #[derive(Debug, Default)]
@@ -779,10 +796,69 @@ fn to_test(
         .map(|(_, v)| v.to_ascii_lowercase())
         .unwrap_or_default();
     let mut body = body_text(request, dir, &content_type)?.map(|b| fill(&b));
+    // JetBrains' `GRAPHQL url` is a GraphQL request too; to a ws:// URL
+    // it's a subscription.
+    let graphql = graphql || request.method == "GRAPHQL";
     if graphql {
         body = body.map(|b| graphql_body(&b));
+        if !headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("content-type"))
+        {
+            headers.insert("Content-Type".into(), "application/json".into());
+        }
     }
-    let mut case = TestCase::new(name, &request.method, url);
+    let socket = request.method == "WEBSOCKET" || crate::websocket::is_websocket(&url);
+    let method = match request.method.as_str() {
+        "WEBSOCKET" => "GET",
+        "GRAPHQL" => "POST",
+        other => other,
+    };
+    let mut case = TestCase::new(name, method, url);
+    case.is_graphql = graphql;
+    let number = |key: &str| -> Result<Option<u64>> {
+        let Some((_, value)) = request.meta.iter().find(|(k, _)| k == key) else {
+            return Ok(None);
+        };
+        let n = value
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("# @{key} takes a whole number, not {value:?}"))?;
+        Ok(Some(n))
+    };
+    case.wait_ms = number("wait_ms")?;
+    case.receive = number("receive")?.map(|n| n as usize);
+    if socket && !graphql {
+        // The body is the messages to send, with `===` lines between
+        // them; `=== wait-for-server` waits for an answer first.
+        let mut messages = vec![String::new()];
+        let mut waits = 0;
+        for line in body.take().unwrap_or_default().lines() {
+            match message_break(line) {
+                Some(wait) => {
+                    waits += usize::from(wait);
+                    messages.push(String::new());
+                }
+                None => {
+                    let message = messages.last_mut().expect("never empty");
+                    if !message.is_empty() {
+                        message.push('\n');
+                    }
+                    message.push_str(line);
+                }
+            }
+        }
+        let messages: Vec<Value> = messages
+            .iter()
+            .map(|m| m.trim())
+            .filter(|m| !m.is_empty())
+            .map(Value::from)
+            .collect();
+        // An answer to each message (or each wait-for-server), unless
+        // `# @receive` says how many.
+        case.receive = case.receive.or(Some(waits.max(messages.len()).max(1)));
+        case.send = messages;
+    }
     case.headers = headers;
     case.body = body;
     case.basic_auth = basic;
@@ -1599,6 +1675,48 @@ a=1
         .unwrap();
         assert!(file.notes[0].contains("no OAuth 2 settings called \"gone\""));
         assert!(file.tests[0].auth.is_none());
+    }
+
+    #[test]
+    fn websocket_and_graphql_requests() {
+        let text = "# @wait_ms 2000\nWEBSOCKET ws://localhost:3000/chat\nAuthorization: Bearer {{token}}\n\n{\n  \"join\": \"lobby\"\n}\n=== wait-for-server\n=== wait-for-server\nhello\n===\nbye\n\n###\nGRAPHQL http://localhost:3000/graphql\n\nquery Me { me { id } }\n\n###\n# @receive 3\nGRAPHQL ws://localhost:3000/graphql\n\nsubscription { ticks }\n";
+        let file = load_text(Path::new("/nowhere/x.http"), text).unwrap();
+        let chat = &file.tests[0];
+        assert_eq!(chat.method().unwrap(), "GET");
+        assert_eq!(
+            chat.send,
+            vec![
+                Value::from("{\n  \"join\": \"lobby\"\n}"),
+                Value::from("hello"),
+                Value::from("bye")
+            ]
+        );
+        // An answer to each of the three messages, within 2 seconds.
+        assert_eq!((chat.receive, chat.wait_ms), (Some(3), Some(2000)));
+        assert!(chat.body.is_none() && !chat.is_graphql);
+
+        let query = &file.tests[1];
+        assert_eq!(query.method().unwrap(), "POST");
+        assert!(query.is_graphql && query.send.is_empty());
+        assert_eq!(query.headers["Content-Type"], "application/json");
+        assert!(
+            query
+                .body
+                .as_deref()
+                .unwrap()
+                .contains("\"operationName\":\"Me\"")
+        );
+
+        let ticks = &file.tests[2];
+        assert!(ticks.is_graphql && ticks.send.is_empty());
+        assert_eq!(ticks.receive, Some(3));
+
+        let err = load_text(
+            Path::new("/nowhere/x.http"),
+            "# @receive two\nWEBSOCKET ws://x\n",
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("whole number"), "{err:#}");
     }
 
     #[test]

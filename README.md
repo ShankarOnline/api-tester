@@ -130,7 +130,10 @@ for the whole format.
 **GraphQL and WebSocket** tests are a key each: `graphql` (with
 `variables`) sends a query and fails the test if the response has
 `errors`; a `ws://` URL with `send = ["hello"]` opens a WebSocket, and the
-messages that come back are checked like a response body. Checks and
+messages that come back are checked like a response body; `graphql`
+with a `ws://` URL is a subscription. WebSocket requests in Bruno
+collections and `.http` files (`WEBSOCKET ws://...`) run the same way,
+and a GraphQL request fails on `errors` in every format. Checks and
 saved values take a JSON Pointer (`/items/0/id`) or a JSONPath
 (`$.items[?(@.sku == 'tea')].price`).
 

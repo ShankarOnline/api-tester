@@ -47,7 +47,7 @@ fn body_mode(request: &Request) -> &'static str {
     if request.body.is_empty() {
         return "none";
     }
-    if header("x-request-type") == "graphql" {
+    if header("x-request-type") == "graphql" || request.method == "GRAPHQL" {
         return "graphql";
     }
     let ct = header("content-type");
