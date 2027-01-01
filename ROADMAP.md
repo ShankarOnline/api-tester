@@ -140,7 +140,7 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       edit of any file with syntax highlighting (HTML, JavaScript, Rust,
       Markdown, JSON, YAML, TOML and more)
 
-## Now: v0.6, runs that are the same every time
+## v0.6, runs that are the same every time (released)
 
 - [x] **Suites**: ordered runs of folders in one environment (stop on
       failure, repeat, data files), from the app and the CLI. See

@@ -1,6 +1,6 @@
 [package]
 name = "hermetic"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Hermetic: hermetic API and webhook testing (CLI)"
 license = "Apache-2.0"
