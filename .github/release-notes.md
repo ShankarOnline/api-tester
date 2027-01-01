@@ -1,8 +1,15 @@
 A preview of **Hermetic**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Formats may still change; feedback is welcome.
 
-**New in 0.2:** a **request editor** in the app, laid out like Bruno: requests in a sidebar, method and URL with highlighted `{{variables}}`, tabs for query parameters, body, headers, checks and saved values, and the response with status, time, size and line-numbered JSON. **Environments** (`[env.NAME]`, `--env` on the CLI) with their own `base_url`, so `url = "/users"` works; `query` tables; paste a **curl** command as a request or copy one out. Saving keeps your file's comments and layout. The whole file format is in [docs/test-files.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/test-files.md).
+**New in 0.3: your collections, in whatever format they're in.** Four formats are native and equal, run from the CLI and opened, edited and saved in the app's new **Collections** screen, changing only what you edit so git diffs stay small:
 
-**Desktop app:** edit and send requests, catch webhooks on your machine and inspect them, save them as fixtures, replay them (as recorded or re-signed for Stripe, GitHub or Shopify), open folders of fixtures, and run test files in an environment with live results.
+- **Bruno collections** (`.bru` files), run as they are with no import: environments, `.env`, inherited headers, auth and variables, JSON/text/XML/form/GraphQL bodies and Bruno's 28 assertion operators, ported to Rust. See [docs/bruno.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/bruno.md).
+- **OpenCollection YAML**, Bruno's newer format, written the way Bruno writes it.
+- **`.http` files** from VS Code's REST Client, JetBrains IDEs and Visual Studio: file variables, `{{$guid}}` and the other generated values, environments from either tool, request chaining and `# @assert` checks. See [docs/http.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/http.md).
+- **Hermetic's own `.toml` files**, now as collections: `hermetic.toml` and `folder.toml` share variables, environments, headers and auth with every file below. See [docs/test-files.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/test-files.md#collections-a-folder-of-test-files).
+
+The Collections screen shows a collection as a folder tree with Bruno's request tabs, sends requests, runs a folder, adds requests, edits a collection's or folder's shared settings (⚙), and shows parameter descriptions.
+
+**Desktop app:** open and edit collections, edit and send requests, catch webhooks on your machine and inspect them, save them as fixtures, replay them (as recorded or re-signed for Stripe, GitHub or Shopify), open folders of fixtures, and run test files in an environment with live results.
 
 **CLI:** `send`, `test`, `catch` (`--record`) and `replay` (`--sign`). See the [README](https://github.com/ShankarOnline/hermetic#readme) and `samples/`.
 

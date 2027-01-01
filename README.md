@@ -11,7 +11,7 @@ all offline. No account, no cloud, no telemetry.
 It comes as a command-line tool (`hermetic`) and a desktop app for Windows,
 macOS and Linux (including 64-bit Raspberry Pi OS).
 
-> **Preview.** Hermetic is young (version 0.2). The file formats may still
+> **Preview.** Hermetic is young (version 0.3). The file formats may still
 > change. Feedback and issues are welcome.
 
 ## Download

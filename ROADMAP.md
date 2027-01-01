@@ -39,7 +39,7 @@ notarized on macOS)
 - [x] [PRINCIPLES.md](PRINCIPLES.md), [SECURITY.md](SECURITY.md) and the
       [test file reference](docs/test-files.md)
 
-## v0.3, Bruno collections, in Rust
+## v0.3, Bruno collections, in Rust (released)
 
 Bruno ([usebruno/bruno](https://github.com/usebruno/bruno)) is the model for
 Hermetic's beliefs and interface, and its code is the foundation: ported to
@@ -88,7 +88,7 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 - [x] **Collection and folder environments**, shared by every test file in
       them (`[env.NAME]` in `hermetic.toml` or `folder.toml`)
 
-## Next: v0.4, scripts and API docs
+## Now: v0.4, scripts and API docs
 
 - [ ] **Pre- and post-request scripts**, like Bruno: JavaScript in an
       embedded engine (QuickJS, through `rquickjs`) with Bruno's and
