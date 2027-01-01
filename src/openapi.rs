@@ -93,7 +93,7 @@ fn is_secret(name: &str) -> bool {
 
 /// An example with the values of secret-sounding fields taken out, so a
 /// login request's password doesn't end up in the repository.
-fn redact(value: Value) -> Value {
+pub(crate) fn redact(value: Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.into_iter()

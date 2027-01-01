@@ -237,6 +237,16 @@ struct Parts {
     wd: usize,
 }
 
+/// A moment (milliseconds since 1970) as ISO 8601 in UTC, like
+/// `2027-01-01T06:09:09Z`.
+pub fn iso_utc(ms: i64) -> String {
+    let p = parts(ms);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        p.y, p.mo, p.d, p.h, p.mi, p.s
+    )
+}
+
 fn parts(ms: i64) -> Parts {
     let days = ms.div_euclid(86_400_000);
     let rest = ms.rem_euclid(86_400_000);

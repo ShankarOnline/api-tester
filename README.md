@@ -59,6 +59,7 @@ they open normally. The Windows and Linux builds are not code-signed yet:
 hermetic send https://example.com                   # one request
 hermetic test samples/example.toml                  # run test files
 hermetic test api/*.toml --env staging              # ... in an environment
+hermetic test api/ --report report.html --junit junit.xml  # ... with reports for CI
 hermetic catch --port 7878 --record fixtures/       # catch (and save) webhooks
 hermetic replay fixtures/*.toml --to http://localhost:3000/webhooks \
   --sign stripe --secret-env STRIPE_WEBHOOK_SECRET    # send them again, re-signed

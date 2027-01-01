@@ -24,7 +24,7 @@ use crate::testfile::{CATCHER_VAR, TestCase, TestFile, Webhook};
 use crate::vars::Vars;
 
 /// How many tests passed, failed or were skipped.
-#[derive(Debug, Default, PartialEq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct Tally {
     pub passed: usize,
     pub failed: usize,
@@ -77,19 +77,52 @@ pub async fn run_files(
     timeout: Duration,
     developer: bool,
 ) -> Result<bool> {
-    let (tally, _) = run_files_seeing(paths, env, cli_vars, timeout, developer).await?;
-    Ok(tally.failed == 0)
+    let run = run_files_seeing(paths, env, cli_vars, timeout, developer).await?;
+    Ok(run.tally.failed == 0)
 }
 
-/// Like [`run_files`], and also hands back every request that got a
-/// response, with the response (for `hermetic docs`).
+/// One file's part of a run.
+#[derive(Debug, Clone)]
+pub struct FileRun {
+    pub path: String,
+    pub notes: Vec<String>,
+    pub results: Vec<TestResult>,
+}
+
+/// Everything a run of test files came to, for reports and docs.
+#[derive(Debug, Clone)]
+pub struct Run {
+    pub tally: Tally,
+    pub files: Vec<FileRun>,
+    /// When it started, in milliseconds since 1970.
+    pub started: i64,
+    pub ms: u64,
+}
+
+impl Run {
+    /// Every request that got a response, with the response.
+    pub fn seen(&self) -> Vec<Seen> {
+        self.files
+            .iter()
+            .flat_map(|f| &f.results)
+            .filter_map(|r| r.seen.as_deref().cloned())
+            .collect()
+    }
+}
+
+/// Like [`run_files`], and also hands back every result with what was
+/// sent and received (for reports and `hermetic docs`).
 pub async fn run_files_seeing(
     paths: &[PathBuf],
     env: Option<&str>,
     cli_vars: &Vars,
     timeout: Duration,
     developer: bool,
-) -> Result<(Tally, Vec<Seen>)> {
+) -> Result<Run> {
+    let started_at = Instant::now();
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
     // Load and check every file first, so a mistake in one fails before
     // any request is sent.
     let files = paths
@@ -113,18 +146,24 @@ pub async fn run_files_seeing(
     let client = Client::builder().timeout(timeout).build()?;
     let mut out = io::stdout();
     let mut total = Tally::default();
-    let mut seen = Vec::new();
+    let mut runs = Vec::new();
 
     for (path, file, overrides) in &files {
         writeln!(out, "{}", path.display())?;
         for note in &file.notes {
             writeln!(out, "  ! {note}")?;
         }
+        let mut results = Vec::new();
         let tally = run_file_with(&client, file, overrides, |result| {
-            seen.extend(result.seen.as_deref().cloned());
+            results.push(result.clone());
             print_result(&mut out, result)
         })
         .await?;
+        runs.push(FileRun {
+            path: path.display().to_string(),
+            notes: file.notes.clone(),
+            results,
+        });
         total.passed += tally.passed;
         total.failed += tally.failed;
         total.skipped += tally.skipped;
@@ -138,7 +177,12 @@ pub async fn run_files_seeing(
         total.failed,
         total.skipped
     )?;
-    Ok((total, seen))
+    Ok(Run {
+        tally: total,
+        files: runs,
+        started,
+        ms: started_at.elapsed().as_millis() as u64,
+    })
 }
 
 /// Runs one file's tests, printing each result the way `hermetic test` does.

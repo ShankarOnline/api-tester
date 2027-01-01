@@ -15,6 +15,7 @@ pub mod http_edit;
 pub mod http_file;
 pub mod openapi;
 pub mod opencollection;
+pub mod report;
 pub mod runner;
 pub mod script;
 pub mod settings_edit;

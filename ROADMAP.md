@@ -116,17 +116,29 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       docusaurus-plugin-openapi-docs at `openapi.yaml`), and API docs from
       the desktop app
 
-## Then: v0.5 to v1.0
+## Now: v0.5, runs you can trust in CI
 
-- [ ] **Auth tab**: Bearer, Basic, API key, OAuth 2, AWS Signature, Digest
-      (ports `bruno-requests`)
-- [ ] **Importers**: Postman, Insomnia, Hoppscotch, OpenAPI and HAR into
-      collections (ports `bruno-converters`)
+- [x] **Reports**: `hermetic test --report report.html`, one
+      self-contained page to attach to a CI run or a pull request, and
+      `--junit junit.xml` for CI systems; secrets left out. See
+      [docs/ci.md](docs/ci.md).
+- [ ] **Contracts**: `hermetic test --contract openapi.yaml` checks each
+      response against the API's OpenAPI description (the one `hermetic
+      docs` writes, or your own): a documented path, method and status, and
+      a body that fits its schema
+- [ ] **Importers**: Postman collections (v2.1) and OpenAPI 3 files into
+      Bruno collections, with `hermetic import` (ports `bruno-converters`)
+- [ ] **More auth**: Digest, OAuth 2 (client credentials and password
+      grants, the token fetched once per run) and AWS Signature v4, in Bruno
+      and OpenCollection files and the app's Auth tab (ports
+      `bruno-requests`)
+
+## Then: v0.6 to v1.0
+
+- [ ] Importers for Insomnia, Hoppscotch and HAR; OAuth 2's browser grants
+      (authorization code, PKCE)
 - [ ] **Suites**: ordered runs of folders in one environment (stop on
       failure, repeat, data files), from the app and the CLI
-- [ ] **HTML reports**: `hermetic test --report report.html`, one
-      self-contained page to attach to a CI run or a pull request; JUnit XML
-      for CI systems
 - [ ] **Secrets never land in git**: the OS keychain and a git-ignored local
       secrets file, with a warning before a secret-looking value is saved
 - [ ] **Git built in, in Rust** (gitoxide): changed files, diff before
@@ -135,7 +147,6 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       the same every time in CI
 - [ ] **Mock server** from a recording or an OpenAPI file (ports
       `bruno-mock-server`)
-- [ ] **Contracts**: check responses against an OpenAPI schema
 - [ ] Response queries and filters (ports `bruno-query`); GraphQL, gRPC and
       WebSocket requests
 - [ ] Security: a CycloneDX SBOM with each release, `cargo deny` and

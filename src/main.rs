@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
 use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
 
-use hermetic::{catcher, fixture, openapi, runner, signature, vars};
+use hermetic::{catcher, fixture, openapi, report, runner, signature, vars};
 
 /// A hermetic API testing tool.
 #[derive(Parser)]
@@ -126,6 +126,15 @@ struct TestArgs {
     /// trust.
     #[arg(long)]
     dev: bool,
+
+    /// Write an HTML report of the run: one page, with the request and
+    /// response of each failed test (secret headers left out).
+    #[arg(long, value_name = "FILE")]
+    report: Option<PathBuf>,
+
+    /// Write the results as JUnit XML, for CI systems to show.
+    #[arg(long, value_name = "FILE")]
+    junit: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -156,21 +165,7 @@ async fn main() -> Result<ExitCode> {
     let result = match cli.command {
         Command::Send(args) => send(args).await.map(|()| ExitCode::SUCCESS),
         // Exit code 1 when any test fails, so scripts and CI can tell.
-        Command::Test(args) => runner::run_files(
-            &args.files,
-            args.env.as_deref(),
-            &args.vars.into_iter().collect(),
-            Duration::from_secs(args.timeout),
-            args.dev,
-        )
-        .await
-        .map(|all_passed| {
-            if all_passed {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }),
+        Command::Test(args) => test(args).await,
         Command::Catch(args) => catch(args).await.map(|()| ExitCode::SUCCESS),
         Command::Docs(args) => docs(args).await,
         Command::Replay(args) => replay(args).await,
@@ -188,23 +183,50 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
         .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
 }
 
-/// `hermetic docs`: runs the tests, then describes what they saw.
-async fn docs(args: DocsArgs) -> Result<ExitCode> {
-    let run = args.run;
-    let (tally, seen) = runner::run_files_seeing(
-        &run.files,
-        run.env.as_deref(),
-        &run.vars.into_iter().collect(),
-        Duration::from_secs(run.timeout),
-        run.dev,
+/// `hermetic test`: runs the tests, prints the results and writes any
+/// reports asked for.
+async fn test(args: TestArgs) -> Result<ExitCode> {
+    let run = run_tests(args).await?;
+    Ok(if run.tally.failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// Runs the tests `args` name and writes the reports it asks for.
+async fn run_tests(args: TestArgs) -> Result<runner::Run> {
+    let run = runner::run_files_seeing(
+        &args.files,
+        args.env.as_deref(),
+        &args.vars.into_iter().collect(),
+        Duration::from_secs(args.timeout),
+        args.dev,
     )
     .await?;
+    let mut out = io::stdout();
+    if let Some(path) = &args.report {
+        std::fs::write(path, report::html(&run))
+            .with_context(|| format!("could not write {}", path.display()))?;
+        writeln!(out, "Report: {}", path.display())?;
+    }
+    if let Some(path) = &args.junit {
+        std::fs::write(path, report::junit(&run))
+            .with_context(|| format!("could not write {}", path.display()))?;
+        writeln!(out, "JUnit XML: {}", path.display())?;
+    }
+    Ok(run)
+}
+
+/// `hermetic docs`: runs the tests, then describes what they saw.
+async fn docs(args: DocsArgs) -> Result<ExitCode> {
+    let first = args.run.files[0].clone();
+    let done = run_tests(args.run).await?;
+    let (tally, seen) = (&done.tally, done.seen());
     if seen.is_empty() {
         anyhow::bail!("no request got a response, so there is nothing to describe");
     }
-    let title = args
-        .title
-        .unwrap_or_else(|| openapi::title_for(&run.files[0]));
+    let title = args.title.unwrap_or_else(|| openapi::title_for(&first));
     let written = openapi::write(&args.out, &seen, &title)?;
     let mut out = io::stdout();
     writeln!(
