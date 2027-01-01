@@ -170,8 +170,9 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 
 ## Now: v0.8 to v1.0
 
-- [ ] **Git built in, in Rust** (gitoxide): changed files, diff before
-      saving, commit and pull from the app
+- [x] **Git in the app**: changed files and their diffs, commit (checked
+      for secrets first), pull and push, run with the git you have
+      installed so your signing, hooks and credentials apply
 - [x] **GraphQL in `.toml` tests**: `graphql` and `variables`, failing on
       `errors` in the response; edited in the app
 - [x] **WebSocket tests** in `.toml` files: `send`, `receive`, and the

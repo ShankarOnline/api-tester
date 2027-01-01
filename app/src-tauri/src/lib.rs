@@ -1426,6 +1426,85 @@ fn write_text(
     write_atomically(&path, &out)
 }
 
+/// Runs a git action off the page's thread: git can take a while.
+async fn git_task<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// An engine error as the page shows it.
+fn said(e: impl std::fmt::Display) -> String {
+    format!("{e:#}")
+}
+
+/// The branch and changed files of the repository `path` is in.
+#[tauri::command]
+async fn git_status(path: String) -> Result<hermetic::git::Status, String> {
+    git_task(move || hermetic::git::status(Path::new(&path)).map_err(said)).await
+}
+
+/// How one file differs from the last commit.
+#[tauri::command]
+async fn git_diff(root: String, path: String) -> Result<String, String> {
+    git_task(move || hermetic::git::diff(Path::new(&root), &path).map_err(said)).await
+}
+
+/// What a commit of these files would put into the history that looks
+/// like a secret: values written out, and `.env` files themselves.
+fn secrets_in(root: &Path, paths: &[String]) -> Vec<serde_json::Value> {
+    let mut found = Vec::new();
+    for path in paths {
+        let file = root.join(path);
+        if !file.is_file() {
+            continue;
+        }
+        if hermetic::secrets::holds_secrets(&file) {
+            found.push(serde_json::json!({
+                "file": path, "line": 0, "what": "a file of secrets, which git should ignore",
+            }));
+        }
+        for (_, f) in hermetic::secrets::scan_tree(&file) {
+            found.push(serde_json::json!({ "file": path, "line": f.line, "what": f.what }));
+        }
+    }
+    found
+}
+
+/// Commits the files named. Asks first (an error starting "secrets:")
+/// when one of them has a secret written out, unless told to go on.
+#[tauri::command]
+async fn git_commit(
+    root: String,
+    paths: Vec<String>,
+    message: String,
+    allow_secrets: Option<bool>,
+) -> Result<String, String> {
+    git_task(move || {
+        let root = Path::new(&root);
+        if allow_secrets != Some(true) {
+            let found = secrets_in(root, &paths);
+            if !found.is_empty() {
+                return Err(format!("secrets:{}", serde_json::Value::from(found)));
+            }
+        }
+        hermetic::git::commit(root, &paths, &message).map_err(said)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_pull(root: String) -> Result<String, String> {
+    git_task(move || hermetic::git::pull(Path::new(&root)).map_err(said)).await
+}
+
+#[tauri::command]
+async fn git_push(root: String) -> Result<String, String> {
+    git_task(move || hermetic::git::push(Path::new(&root)).map_err(said)).await
+}
+
 /// Part of a JSON response, laid out: `query` is a JSONPath, a JSON
 /// Pointer or a Bruno query (see `hermetic::query`).
 #[tauri::command]
@@ -1489,6 +1568,11 @@ pub fn run() {
             copy_as_curl,
             import_curl,
             filter_json,
+            git_status,
+            git_diff,
+            git_commit,
+            git_pull,
+            git_push,
             open_collection,
             import_collection,
             open_bru,
@@ -1787,6 +1871,32 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_commit_is_checked_for_secrets() {
+        let dir = std::env::temp_dir().join(format!("hermetic-gitsec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ok.toml"), "[vars]\nbase_url = \"http://x\"\n").unwrap();
+        std::fs::write(
+            dir.join("bad.toml"),
+            "[vars]\ntoken = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join(".env"), "TOKEN=x\n").unwrap();
+        let all = [
+            "ok.toml".to_string(),
+            "bad.toml".into(),
+            ".env".into(),
+            "gone.toml".into(),
+        ];
+        let found = secrets_in(&dir, &all);
+        let files: Vec<&str> = found.iter().map(|f| f["file"].as_str().unwrap()).collect();
+        assert_eq!(files, ["bad.toml", ".env"]);
+        assert_eq!(found[0]["line"], 2);
+        assert!(secrets_in(&dir, &all[..1]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

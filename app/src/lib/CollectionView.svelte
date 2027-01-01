@@ -4,6 +4,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import BruEditor from "./BruEditor.svelte";
   import FolderSettings from "./FolderSettings.svelte";
+  import GitPanel from "./GitPanel.svelte";
   import type { Collection, CollectionNode, Outcome, Tally, TestResultEvent } from "./types";
 
   // A Bruno collection: its folders and requests on the left, the open
@@ -27,6 +28,8 @@
   /** Values saved by responses this session (Vars tab, "from the response"). */
   let session = $state<Record<string, unknown>>({});
   let filter = $state("");
+  /** The Git panel is open. */
+  let git = $state(false);
   /** Developer Mode for this collection, on this machine only: a
    * repository can't turn it on for itself. */
   let developer = $state(false);
@@ -229,10 +232,10 @@
       </div>
       <div class="side-tools">
         {#if collection.branch}
-          <span class="chip" title="Git branch">
+          <button type="button" class="chip" title="Git: changes, commit, pull and push" onclick={() => (git = true)}>
             <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="8" r="2" /><path d="M6 7v10M18 10c0 4-6 3-11.5 7" /></g></svg>
             {collection.branch}
-          </span>
+          </button>
         {/if}
         <label class="chip env" title={collection.http ? "Environment (http-client.env.json or VS Code settings)" : "Environment (environments/*)"}>
           <span class="visually-hidden">Environment</span>
@@ -333,6 +336,8 @@
     </div>
   {/if}
 </div>
+<!-- A pull may have changed the files: the tree is read again on close. -->
+{#if git && collection}<GitPanel path={collection.root} onclose={() => { git = false; void reload(); }} />{/if}
 
 {#snippet folder(node: CollectionNode, depth: number, root: boolean)}
   <div class="row folder-row" style:padding-left={`${8 + depth * 14}px`}>
@@ -400,6 +405,8 @@
     border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; color: var(--ink);
   }
   .chip svg { color: var(--muted); flex: none; }
+  button.chip { background: none; cursor: pointer; }
+  button.chip:hover { border-color: var(--accent); }
   .env select { border: none; background: none; color: inherit; font: inherit; min-height: 26px; }
   .tree { flex: 1; min-height: 0; overflow: auto; padding-bottom: 12px; }
   .row { display: flex; align-items: center; gap: 6px; min-height: 30px; padding-right: 6px; }

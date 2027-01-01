@@ -31,7 +31,7 @@ pub const HELP: &[(&str, &str, &str)] = &[
     ("help:auth", "Auth", "/blob/main/docs/auth.md"),
     (
         "help:import",
-        "Importing from Postman and OpenAPI",
+        "Importing from other tools",
         "/blob/main/docs/import.md",
     ),
     (
@@ -44,6 +44,17 @@ pub const HELP: &[(&str, &str, &str)] = &[
         "Reports, contracts and CI",
         "/blob/main/docs/ci.md",
     ),
+    (
+        "help:suites",
+        "Suites, recordings and mocks",
+        "/blob/main/docs/suites.md",
+    ),
+    (
+        "help:secrets",
+        "Keeping secrets out of git",
+        "/blob/main/docs/secrets.md",
+    ),
+    ("help:git", "Git in the app", "/blob/main/docs/git.md"),
 ];
 
 /// The other links: the same menu ids the About box uses.

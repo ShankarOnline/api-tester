@@ -57,6 +57,9 @@ they open normally. The Windows and Linux builds are not code-signed yet:
   code in it), JSON, YAML, TOML, CSS and about a hundred more languages.
   Tabs, find and replace (Ctrl+F), per-file undo, line wrap, and files keep
   their line endings. Open files with Ctrl+O or drop them on the window.
+- **Git:** the branch chip opens a panel with the changed files and their
+  diffs, commit (checked for secrets first), pull and push, using the git
+  you have installed. See [docs/git.md](docs/git.md).
 - **Menus:** File, Edit, View and Help, as a desktop app has: Ctrl+1 to 4
   switch screens, Help opens the docs, and About shows the version.
 

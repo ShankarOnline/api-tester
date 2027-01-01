@@ -14,6 +14,7 @@ pub mod curl;
 pub mod dynamic;
 pub mod edit;
 pub mod fixture;
+pub mod git;
 pub mod http_edit;
 pub mod http_file;
 pub mod import;

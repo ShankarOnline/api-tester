@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { saveChecked } from "./secrets.svelte";
+  import GitPanel from "./GitPanel.svelte";
   import ResponsePane from "./ResponsePane.svelte";
   import RowsTable from "./RowsTable.svelte";
   import UrlInput from "./UrlInput.svelte";
@@ -28,6 +29,7 @@
 
   let name = $state("");
   let branch = $state<string | null>(null);
+  let git = $state(false);
   let doc = $state<{ vars: EditDoc["vars"]; envs: EditDoc["envs"]; tests: Req[] }>({ vars: [], envs: [], tests: [] });
   /** The document as last saved, to tell when there are changes. */
   let savedSnapshot = $state("");
@@ -282,7 +284,7 @@
     {#if dirty}<span class="dirty" title="Unsaved changes">●</span>{/if}
     <span class="spacer"></span>
     {#if branch}
-      <span class="chip" title="Git branch of the repository this file is in">
+      <button type="button" class="chip" title="Git: changes, commit, pull and push" onclick={() => (git = true)}>
         <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
           <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
             <circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="8" r="2" />
@@ -290,7 +292,7 @@
           </g>
         </svg>
         {branch}
-      </span>
+      </button>
     {/if}
     <label class="chip env" title="Environment: its variables replace the file's">
       <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
@@ -478,6 +480,9 @@
     {/if}
   </div>
 </div>
+<!-- A pull may have changed this file: it is read again on close, unless
+     there are edits here that would be lost. -->
+{#if git}<GitPanel {path} onclose={() => { git = false; if (!dirty) void load(); }} />{/if}
 
 <style>
   .editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -491,6 +496,8 @@
     border: 1px solid var(--line); border-radius: 8px; color: var(--ink); font-size: 13px; background: var(--panel);
   }
   .chip svg { color: var(--muted); }
+  button.chip { cursor: pointer; }
+  button.chip:hover { border-color: var(--accent); }
   .env select { border: none; background: none; color: inherit; font: inherit; padding: 0 2px; min-height: 28px; }
   .ghost { border-color: transparent; background: none; color: var(--muted); }
   .banner {
