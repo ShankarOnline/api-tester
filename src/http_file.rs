@@ -112,6 +112,36 @@ pub struct Request {
     pub lines: Range<usize>,
     /// The request line's number, from 1.
     pub line: usize,
+    /// Headers in order, with commented-out ones (`# Name: value`) off.
+    pub header_rows: Vec<(String, String, bool)>,
+    /// The plain comment lines just above the request line, without `#`.
+    pub docs: Vec<String>,
+    /// JetBrains' script before the request (`< {% ... %}`), its code.
+    pub pre_script: Option<String>,
+    /// JetBrains' response handler (`> {% ... %}`), its code.
+    pub handler: Option<String>,
+    /// `HTTP/1.1` or the like at the end of the request line.
+    pub version: Option<String>,
+    /// The request line names its method.
+    pub has_method: bool,
+    /// Where each part is in the file, to save one part alone.
+    pub layout: Layout,
+}
+
+/// Which lines of the file hold each part of a request (counted from 0).
+/// An empty range marks where a missing part would go.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Layout {
+    /// The comment lines (and `# @` lines) just above the request line.
+    pub comments: Range<usize>,
+    pub pre_script: Option<Range<usize>>,
+    /// The request line and its query lines.
+    pub url: Range<usize>,
+    pub headers: Range<usize>,
+    /// The blank line before the body.
+    pub blank: Option<usize>,
+    pub body: Range<usize>,
+    pub handler: Option<Range<usize>>,
 }
 
 impl Request {
@@ -143,6 +173,11 @@ fn is_comment(line: &str) -> bool {
 
 fn is_separator(line: &str) -> bool {
     line.starts_with("###")
+}
+
+/// `# @key value`, for the editor.
+pub fn metadata_line(line: &str) -> Option<(String, String)> {
+    metadata(line)
 }
 
 /// `# @key value` or `// @key value`.
@@ -200,20 +235,29 @@ fn is_extra(line: &str) -> bool {
 }
 
 /// The method and URL in a request line.
+#[cfg(test)]
 fn request_line(line: &str) -> (String, String) {
+    let (method, url, _, _) = parse_request_line(line);
+    (method, url)
+}
+
+/// The method, the URL, whether the method was written, and the version.
+fn parse_request_line(line: &str) -> (String, String, bool, Option<String>) {
     let line = line.trim();
-    let (method, rest) = match line.split_once(char::is_whitespace) {
+    let (method, rest, has_method) = match line.split_once(char::is_whitespace) {
         Some((first, rest)) if METHODS.iter().any(|m| m.eq_ignore_ascii_case(first)) => {
-            (first.to_ascii_uppercase(), rest.trim())
+            (first.to_ascii_uppercase(), rest.trim(), true)
         }
-        _ => ("GET".to_string(), line),
+        _ => ("GET".to_string(), line, false),
     };
     // `HTTP/1.1` at the end isn't part of the URL.
-    let url = match rest.rsplit_once(char::is_whitespace) {
-        Some((url, version)) if version.to_ascii_uppercase().starts_with("HTTP/") => url.trim_end(),
-        _ => rest,
+    let (url, version) = match rest.rsplit_once(char::is_whitespace) {
+        Some((url, version)) if version.to_ascii_uppercase().starts_with("HTTP/") => {
+            (url.trim_end(), Some(version.to_string()))
+        }
+        _ => (rest, None),
     };
-    (method, url.to_string())
+    (method, url.to_string(), has_method, version)
 }
 
 impl HttpFile {
@@ -241,7 +285,7 @@ impl HttpFile {
 
     /// Reads the lines between two `###`; None if there's no request in them.
     fn segment(&mut self, lines: &[&str], range: Range<usize>, title: &str) -> Option<Request> {
-        #[derive(PartialEq)]
+        #[derive(PartialEq, Clone, Copy)]
         enum State {
             Before,
             Url,
@@ -257,79 +301,141 @@ impl HttpFile {
             ..Request::default()
         };
         let mut curl = Vec::new();
-        let mut in_script = false;
-        for i in range {
+        // An open `{% ... %}` script: where it started, and if it's the
+        // pre-request one.
+        let mut script: Option<(usize, bool)> = None;
+        let mut run_start: Option<usize> = None;
+        let mut run_docs: Vec<String> = Vec::new();
+        let mut comments: Option<Range<usize>> = None;
+        let mut headers_start: Option<usize> = None;
+        let mut headers_end = 0;
+        let mut body: Option<Range<usize>> = None;
+        for i in range.clone() {
             let line = lines[i];
-            if in_script {
+            if let Some((from, pre)) = script {
                 request.extras.last_mut()?.push_str(&format!("\n{line}"));
-                in_script = !line.contains("%}");
+                if line.contains("%}") {
+                    script = None;
+                    finish_script(&mut request, from..i + 1, pre);
+                }
                 continue;
             }
+            let mut open_script = |request: &mut Request, pre: bool| {
+                request.extras.push(line.to_string());
+                if line.contains("{%") {
+                    if line.contains("%}") {
+                        finish_script(request, i..i + 1, pre);
+                    } else {
+                        script = Some((i, pre));
+                    }
+                }
+            };
             match state {
                 State::Before => {
                     if line.trim().is_empty() {
+                        run_start = None;
+                        run_docs.clear();
                     } else if is_comment(line) {
-                        if let Some((key, value)) = metadata(line) {
-                            if key == "name" {
-                                request.name = Some(value);
-                            } else {
-                                request.meta.push((key, value));
-                            }
+                        run_start.get_or_insert(i);
+                        match metadata(line) {
+                            Some((key, value)) if key == "name" => request.name = Some(value),
+                            Some(pair) => request.meta.push(pair),
+                            None => run_docs.push(comment_text(line)),
                         }
                     } else if let Some(var) = file_variable(line) {
                         self.vars.push(var);
-                    } else if line.trim_start().starts_with("curl ") || line.trim() == "curl" {
-                        request.line = i + 1;
-                        curl.push(line);
-                        state = State::Curl;
+                        run_start = None;
+                        run_docs.clear();
+                    } else if line.trim_start().starts_with('<') {
+                        // JetBrains' pre-request script.
+                        if comments.is_none() {
+                            comments = Some(run_start.unwrap_or(i)..i);
+                            request.docs = std::mem::take(&mut run_docs);
+                        }
+                        open_script(&mut request, true);
                     } else {
+                        if comments.is_none() {
+                            comments = Some(run_start.unwrap_or(i)..i);
+                            request.docs = std::mem::take(&mut run_docs);
+                        }
                         request.line = i + 1;
-                        (request.method, request.url) = request_line(line);
-                        state = State::Url;
+                        request.layout.url = i..i + 1;
+                        if line.trim_start().starts_with("curl ") || line.trim() == "curl" {
+                            curl.push(line);
+                            state = State::Curl;
+                        } else {
+                            let parsed = parse_request_line(line);
+                            (request.method, request.url) = (parsed.0, parsed.1);
+                            request.has_method = parsed.2;
+                            request.version = parsed.3;
+                            state = State::Url;
+                        }
                     }
                 }
                 State::Curl => {
                     if is_extra(line) {
-                        request.extras.push(line.to_string());
-                        in_script = line.contains("{%") && !line.contains("%}");
+                        open_script(&mut request, false);
                         state = State::Extras;
                     } else if !is_comment(line) {
                         curl.push(line);
+                        request.layout.url.end = i + 1;
                     }
                 }
                 State::Url => {
                     if is_comment(line) {
+                        // `# Name: value`: a header switched off, which
+                        // starts the headers.
+                        if let Some((name, value)) = commented_header(line) {
+                            state = State::Headers;
+                            headers_start = Some(i);
+                            headers_end = i + 1;
+                            request.header_rows.push((name, value, false));
+                        }
                     } else if line.trim().is_empty() {
+                        request.layout.blank = Some(i);
                         state = State::Body;
                     } else if line.trim_start().starts_with(['?', '&'])
                         || line.starts_with([' ', '\t'])
                     {
                         request.url.push_str(line.trim());
+                        request.layout.url.end = i + 1;
                     } else {
                         state = State::Headers;
+                        headers_start = Some(i);
+                        headers_end = i + 1;
                         header(&mut request, line);
                     }
                 }
                 State::Headers => {
                     if line.trim().is_empty() {
+                        request.layout.blank = Some(i);
                         state = State::Body;
-                    } else if !is_comment(line) {
-                        header(&mut request, line);
+                    } else {
+                        headers_end = i + 1;
+                        if !is_comment(line) {
+                            header(&mut request, line);
+                        } else if let Some((name, value)) = commented_header(line) {
+                            request.header_rows.push((name, value, false));
+                        }
                     }
                 }
                 State::Body => {
                     if is_extra(line) {
-                        request.extras.push(line.to_string());
-                        in_script = line.contains("{%") && !line.contains("%}");
+                        open_script(&mut request, false);
                         state = State::Extras;
-                    } else if !is_comment(line) {
-                        request.body.push(line.to_string());
+                    } else {
+                        if !line.trim().is_empty() {
+                            let from = body.as_ref().map_or(i, |b| b.start);
+                            body = Some(from..i + 1);
+                        }
+                        if !is_comment(line) {
+                            request.body.push(line.to_string());
+                        }
                     }
                 }
                 State::Extras => {
                     if is_extra(line) {
-                        request.extras.push(line.to_string());
-                        in_script = line.contains("{%") && !line.contains("%}");
+                        open_script(&mut request, false);
                     }
                 }
             }
@@ -337,6 +443,14 @@ impl HttpFile {
         if state == State::Before {
             return None;
         }
+        let layout = &mut request.layout;
+        layout.comments = comments.unwrap_or(layout.url.start..layout.url.start);
+        layout.headers = match headers_start {
+            Some(from) => from..headers_end,
+            None => layout.url.end..layout.url.end,
+        };
+        let body_at = layout.blank.map_or(layout.headers.end, |b| b + 1);
+        layout.body = body.unwrap_or(body_at..body_at);
         if !curl.is_empty() {
             request.curl = Some(curl.join("\n"));
             request.method = "CURL".into();
@@ -351,11 +465,59 @@ impl HttpFile {
     }
 }
 
+/// A `{% ... %}` script has ended: its code and where it is.
+fn finish_script(request: &mut Request, lines: Range<usize>, pre: bool) {
+    let text = request.extras.last().cloned().unwrap_or_default();
+    let code = text
+        .split_once("{%")
+        .and_then(|(_, rest)| rest.rsplit_once("%}"))
+        .map(|(code, _)| code.trim_matches(['\n', '\r']).to_string());
+    let code = code.map(|c| {
+        if c.trim().is_empty() {
+            String::new()
+        } else {
+            c
+        }
+    });
+    if pre {
+        if request.pre_script.is_none() {
+            request.pre_script = code;
+            request.layout.pre_script = Some(lines);
+        }
+    } else if request.handler.is_none() {
+        request.handler = code;
+        request.layout.handler = Some(lines);
+    }
+}
+
+/// A comment line's text, without `#` or `//` and one space.
+fn comment_text(line: &str) -> String {
+    let t = line.trim_start();
+    let t = t
+        .strip_prefix("//")
+        .or_else(|| t.strip_prefix('#'))
+        .unwrap_or(t);
+    t.strip_prefix(' ').unwrap_or(t).trim_end().to_string()
+}
+
+/// `# Name: value` in the headers: a header switched off.
+fn commented_header(line: &str) -> Option<(String, String)> {
+    let text = comment_text(line);
+    let (name, value) = text.split_once(':')?;
+    let token = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c));
+    token.then(|| (name.to_string(), value.trim().to_string()))
+}
+
 fn header(request: &mut Request, line: &str) {
     let (name, value) = line.split_once(':').unwrap_or((line, ""));
+    let (name, value) = (name.trim().to_string(), value.trim().to_string());
     request
-        .headers
-        .push((name.trim().to_string(), value.trim().to_string()));
+        .header_rows
+        .push((name.clone(), value.clone(), true));
+    request.headers.push((name, value));
 }
 
 /// Replaces `{{name}}` and `{{%name}}` for every file variable, as REST
@@ -538,6 +700,7 @@ fn to_test(
     let mut url = fill(&request.url);
     let mut headers: BTreeMap<String, String> = BTreeMap::new();
     let mut graphql = false;
+    let mut basic = None;
     for (k, v) in &request.headers {
         // A file variable may hold a whole header line, as REST Client fills
         // variables in before reading headers.
@@ -556,6 +719,10 @@ fn to_test(
                 format!("{k}: {v}")
             };
             bail!("{line:?} isn't a header: put a blank line between the headers and the body");
+        }
+        if let Some(pair) = basic_pair(k, v) {
+            basic = Some(pair);
+            continue;
         }
         if k.eq_ignore_ascii_case("content-length") {
             continue;
@@ -593,6 +760,7 @@ fn to_test(
     let mut case = TestCase::new(name, &request.method, url);
     case.headers = headers;
     case.body = body;
+    case.basic_auth = basic;
     for (key, value) in &request.meta {
         match key.as_str() {
             "assert" => {
@@ -614,6 +782,12 @@ fn to_test(
             _ => {}
         }
     }
+    if request.pre_script.is_some() {
+        case.notes.push(
+            "its pre-request script runs once Hermetic has scripts (v0.4); the request runs now"
+                .into(),
+        );
+    }
     if request.extras.iter().any(|e| e.starts_with("> ")) {
         case.notes.push(
             "its response handler script runs once Hermetic has scripts (v0.4); the request runs now"
@@ -621,6 +795,24 @@ fn to_test(
         );
     }
     Ok(case)
+}
+
+/// `Authorization: Basic user password` or `Basic user:password`, which
+/// REST Client and JetBrains encode before sending. (Base64 has neither a
+/// space nor a colon, so an encoded value is left as it is.)
+pub fn basic_pair(name: &str, value: &str) -> Option<(String, String)> {
+    if !name.eq_ignore_ascii_case("authorization") {
+        return None;
+    }
+    let (scheme, rest) = value.trim().split_once(char::is_whitespace)?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let rest = rest.trim();
+    let (user, password) = rest
+        .split_once(char::is_whitespace)
+        .or_else(|| rest.split_once(':'))?;
+    Some((user.to_string(), password.trim().to_string()))
 }
 
 /// Headers given twice are joined, with `;` for cookies and `,` otherwise.
@@ -685,6 +877,160 @@ pub fn load_text(path: &Path, text: &str) -> Result<TestFile> {
     let mut out = TestFile::from_parts(vars, env, tests)?;
     out.notes = notes;
     Ok(out)
+}
+
+/// `api.http#2`: the second request in `api.http`, as the app names one.
+/// Gives the file and the request's index (from 0).
+pub fn split_request_path(path: &str) -> Option<(PathBuf, usize)> {
+    let (file, n) = path.rsplit_once('#')?;
+    let n: usize = n.parse().ok()?;
+    let file = PathBuf::from(file);
+    (is_http(&file) && n >= 1).then_some((file, n - 1))
+}
+
+/// The app's name for request `index` (from 0) of `file`.
+pub fn request_path(file: &Path, index: usize) -> String {
+    format!("{}#{}", file.display(), index + 1)
+}
+
+/// Folders not to look in for `.http` files.
+fn skipped(dir: &Path) -> bool {
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    name.starts_with('.')
+        || matches!(
+            name,
+            "node_modules" | "target" | "dist" | "build" | "bin" | "obj"
+        )
+}
+
+/// The `.http` files in `dir` and the folders below it, in order.
+pub fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| p.is_dir());
+    out.extend(files.into_iter().filter(|p| is_http(p)));
+    for sub in dirs {
+        if !skipped(&sub) {
+            out.extend(files_in(&sub));
+        }
+    }
+    out
+}
+
+/// The folders and `.http` files under `root`, each file a folder of its
+/// requests, for the app's sidebar.
+pub fn tree(root: &Path) -> Result<crate::bruno::Node> {
+    let name = root
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    Ok(dir_node(root, name).unwrap_or(crate::bruno::Node {
+        name: String::new(),
+        path: root.to_path_buf(),
+        kind: "folder",
+        method: None,
+        children: Vec::new(),
+    }))
+}
+
+fn dir_node(dir: &Path, name: String) -> Option<crate::bruno::Node> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    paths.sort();
+    let mut children = Vec::new();
+    for path in paths.iter().filter(|p| p.is_dir() && !skipped(p)) {
+        let sub = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if let Some(node) = dir_node(path, sub) {
+            children.push(node);
+        }
+    }
+    for path in paths.iter().filter(|p| p.is_file() && is_http(p)) {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let requests = HttpFile::parse(&text)
+            .requests
+            .iter()
+            .enumerate()
+            .map(|(i, r)| crate::bruno::Node {
+                name: r.display_name(),
+                path: PathBuf::from(request_path(path, i)),
+                kind: "request",
+                method: Some(r.method.clone()),
+                children: Vec::new(),
+            })
+            .collect();
+        children.push(crate::bruno::Node {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            path: path.clone(),
+            kind: "folder",
+            method: None,
+            children: requests,
+        });
+    }
+    (!children.is_empty()).then(|| crate::bruno::Node {
+        name,
+        path: dir.to_path_buf(),
+        kind: "folder",
+        method: None,
+        children,
+    })
+}
+
+/// Every `.http` file in a folder (and the folders below it), as one run:
+/// test names start with the file's name.
+pub fn load_dir(dir: &Path) -> Result<TestFile> {
+    let files = files_in(dir);
+    if files.is_empty() {
+        bail!("no .http files in {}", dir.display());
+    }
+    let mut tests = Vec::new();
+    let mut vars = Vars::new();
+    let mut env: BTreeMap<String, Vars> = BTreeMap::new();
+    let mut notes = Vec::new();
+    for path in &files {
+        let file = load(path).with_context(|| format!("in {}", path.display()))?;
+        let label = path
+            .strip_prefix(dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned();
+        for (k, v) in file.vars {
+            vars.entry(k).or_insert(v);
+        }
+        for (name, values) in file.env {
+            let slot = env.entry(name).or_default();
+            for (k, v) in values {
+                slot.entry(k).or_insert(v);
+            }
+        }
+        notes.extend(file.notes.into_iter().map(|n| format!("{label}: {n}")));
+        for mut case in file.tests {
+            case.name = format!("{label} / {}", case.name);
+            tests.push(case);
+        }
+    }
+    let mut out = TestFile::from_parts(vars, env, tests)?;
+    out.notes = notes;
+    Ok(out)
+}
+
+/// True for a folder with `.http` files in it or below it.
+pub fn is_http_folder(path: &Path) -> bool {
+    path.is_dir() && !files_in(path).is_empty()
 }
 
 /// `{{login.response.body.$.token}}`: the request named `login` saves that
@@ -1029,6 +1375,17 @@ a=1
     }
 
     #[test]
+    fn basic_auth_is_encoded() {
+        let file = load_text(Path::new("x.http"), "GET https://a.test\nAuthorization: Basic ada {{pw}}\n###\nGET https://a.test\nAuthorization: Basic YWRhOnB3\n").unwrap();
+        assert_eq!(
+            file.tests[0].basic_auth,
+            Some(("ada".into(), "{{pw}}".into()))
+        );
+        assert!(file.tests[0].headers.is_empty());
+        assert_eq!(file.tests[1].headers["Authorization"], "Basic YWRhOnB3");
+    }
+
+    #[test]
     fn plain_request_lines() {
         assert_eq!(
             request_line("https://a.test"),
@@ -1110,6 +1467,42 @@ a=1
             }
         }
         eprintln!("{loaded} of {total} files load, {requests} requests");
+    }
+
+    #[test]
+    fn folders_of_files() {
+        let dir = std::env::temp_dir().join(format!("hermetic-http-tree-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("users")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+        std::fs::write(dir.join("health.http"), "GET https://a.test/health\n").unwrap();
+        std::fs::write(
+            dir.join("users/users.http"),
+            "### List\nGET https://a.test/u\n###\nPOST https://a.test/u\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("node_modules/x.http"), "GET https://a.test\n").unwrap();
+        let tree = tree(&dir).unwrap();
+        let names: Vec<&str> = tree.children.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["users", "health.http"]);
+        let users = &tree.children[0].children[0];
+        assert_eq!(users.children[0].name, "List");
+        assert_eq!(
+            users.children[1].path,
+            PathBuf::from(format!("{}#2", dir.join("users/users.http").display()))
+        );
+        let (file, index) = split_request_path(&users.children[1].path.to_string_lossy()).unwrap();
+        assert_eq!((file, index), (dir.join("users/users.http"), 1));
+        let all = load_dir(&dir).unwrap();
+        let names: Vec<&str> = all.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "health.http / GET https://a.test/health",
+                "users/users.http / List",
+                "users/users.http / POST https://a.test/u"
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

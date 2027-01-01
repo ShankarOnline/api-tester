@@ -11,6 +11,7 @@ pub mod curl;
 pub mod dynamic;
 pub mod edit;
 pub mod fixture;
+pub mod http_edit;
 pub mod http_file;
 pub mod opencollection;
 pub mod runner;

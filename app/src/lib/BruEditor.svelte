@@ -34,6 +34,8 @@
 
   let req = $state<BruRequest | null>(null);
   let notes = $state<string[]>([]);
+  /** Names the request's own file sets (a .http file's variables). */
+  let fileKnown = $state<string[]>([]);
   let loadError = $state<string | null>(null);
   let savedSnapshot = $state("");
   let tab = $state<"params" | "body" | "headers" | "auth" | "vars" | "assert" | "script" | "tests" | "docs">("params");
@@ -50,6 +52,7 @@
       const opened = await invoke<BruOpened>("open_bru", { path });
       req = opened.request;
       notes = opened.notes;
+      fileKnown = opened.known;
       savedSnapshot = JSON.stringify(req);
       lastUrl = req.url;
       lastParams = JSON.stringify(req.params);
@@ -201,14 +204,18 @@
         }
       : null,
   );
-  const tabs = [
+  /** One request of a .http file, which has no request variables or tests. */
+  const isHttp = $derived(/\.(http|rest)#\d+$/i.test(path));
+  const allTabs = [
     ["params", "Params"], ["body", "Body"], ["headers", "Headers"], ["auth", "Auth"], ["vars", "Vars"],
     ["assert", "Assert"], ["script", "Script"], ["tests", "Tests"], ["docs", "Docs"],
   ] as const;
+  const tabs = $derived(isHttp ? allTabs.filter(([id]) => id !== "vars" && id !== "tests") : allTabs);
 
   /** Variables this request can use: the collection's, the environment's, its own, saved ones. */
   const allKnown = $derived.by(() => {
     const names = new Set(known);
+    fileKnown.forEach((n) => names.add(n));
     req?.vars_pre.forEach((v) => names.add(v.name));
     Object.keys(session).forEach((n) => names.add(n));
     return names;
@@ -290,7 +297,7 @@
             {/if}
           {:else if tab === "headers"}
             <KvTable bind:rows={req.headers} label="Headers" valuePlaceholder="value" />
-            <p class="hint">Added to the collection's and folders' headers; one of the same name here wins.</p>
+            {#if isHttp}<p class="hint">A header switched off stays in the file, commented out.</p>{:else}<p class="hint">Added to the collection's and folders' headers; one of the same name here wins.</p>{/if}
           {:else if tab === "auth"}
             <label class="mode">Auth
               <select bind:value={req.auth_mode}>
@@ -339,7 +346,11 @@
               <code>res.headers.content-type</code>.
             </p>
           {:else if tab === "script"}
-            <p class="hint">Kept in the file and run by Bruno; Hermetic runs scripts from v0.4, in a sandbox.</p>
+            {#if isHttp}
+              <p class="hint">JetBrains scripts (<code>{"< {% … %}"}</code> before the request, <code>{"> {% … %}"}</code> after), kept in the file; Hermetic runs scripts from v0.4, in a sandbox.</p>
+            {:else}
+              <p class="hint">Kept in the file and run by Bruno; Hermetic runs scripts from v0.4, in a sandbox.</p>
+            {/if}
             <h4>Before the request</h4>
             <textarea bind:value={req.script_pre} rows="8" spellcheck="false" aria-label="Pre-request script" placeholder={'bru.setVar("token", "...");'}></textarea>
             <h4>After the response</h4>

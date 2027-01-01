@@ -12,13 +12,22 @@
   let input: HTMLInputElement;
   let layer: HTMLDivElement;
 
+  /** Set somewhere: a known name, an environment variable, a generated value
+   *  like $guid, `%name` (URL-encoded), or a value from a named request's
+   *  response in a .http file (`login.response.body.$.token`). */
+  function isKnown(raw: string): boolean {
+    const name = raw.replace(/^%/, "").trim();
+    if (known.has(name) || name.startsWith("process.env.") || name.startsWith("$")) return true;
+    const ref = name.match(/^(\w+)\.(response|request)\./);
+    return ref !== null && known.has(`${ref[1]}.response`);
+  }
   const parts = $derived.by(() => {
     const out: { text: string; kind: "" | "var" | "unknown" }[] = [];
-    const re = /\{\{\s*([A-Za-z0-9_.$-]+)\s*\}\}/g;
+    const re = /\{\{\s*(%?[A-Za-z0-9_.$-]+(?:[ (][^{}]*)?)\s*\}\}/g;
     let last = 0;
     for (const m of value.matchAll(re)) {
       if (m.index! > last) out.push({ text: value.slice(last, m.index), kind: "" });
-      out.push({ text: m[0], kind: known.has(m[1]) || m[1].startsWith("process.env.") ? "var" : "unknown" });
+      out.push({ text: m[0], kind: isKnown(m[1]) ? "var" : "unknown" });
       last = m.index! + m[0].length;
     }
     if (last < value.length) out.push({ text: value.slice(last), kind: "" });

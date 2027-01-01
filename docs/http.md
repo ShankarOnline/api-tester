@@ -99,9 +99,35 @@ the operators in [docs/bruno.md](bruno.md).
 
 ## In the desktop app
 
-The **Tests** screen adds `.http` files with **Add** and runs them like
-`.toml` test files. Editing them in the app, request by request on the
-**Collections** screen, comes next.
+On the **Collections** screen, **Open…** a folder of `.http` files: each
+file shows as a folder of its requests, in the file's order, with the
+environments from either tool to pick from.
+
+- Pick a request to open it with Bruno's tabs. **Send** (Ctrl + Enter)
+  sends it; a named request's response values are used by the requests you
+  send after it, as `{{name.response.body.$.path}}`.
+- **Save** (Ctrl + S) rewrites only the parts of that request you changed
+  (its request line, headers, body, the comments above it, or a JetBrains
+  script); the rest of the file stays as it was. How the tabs map onto the
+  file:
+
+  | Tab | In the file |
+  | --- | --- |
+  | Params | the URL's query string |
+  | Headers | header lines; one switched off is commented out: `# X-Debug: 1` |
+  | Auth | an `Authorization: Bearer ...` or `Basic user password` header |
+  | Body | the body; its mode comes from `Content-Type` (and `X-Request-Type: GraphQL`), and changing the mode sets that header |
+  | Assert | `# @assert` lines (`# @assert-off` for one switched off) |
+  | Script | JetBrains' `< {% %}` (before) and `> {% %}` (after) scripts |
+  | Docs | the plain comment lines just above the request |
+  | name | `# @name` if the request has one, else the text after `###` |
+
+- **+** on a file adds a request at its end; **+** on a folder makes a new
+  `.http` file with one request. **▶** runs a file or a whole folder.
+
+A body line that the file would read as something else (starting with
+`#`, `//` or `###`) isn't saved: Hermetic says so instead. The **Tests**
+screen also adds and runs `.http` files.
 
 ## Not yet
 

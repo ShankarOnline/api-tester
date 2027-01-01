@@ -64,8 +64,10 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       Tests screen (VS Code REST Client, JetBrains and Visual Studio
       flavours): file variables, generated values like `{{$guid}}`,
       environments from either tool, request chaining, `curl` requests,
-      GraphQL, and `# @assert` checks. See [docs/http.md](docs/http.md).
-      Editing them in the app comes next
+      GraphQL, and `# @assert` checks; edited in the app's Collections
+      screen request by request, saving only what changed (all 761
+      requests in 100 real files from GitHub save back as edited). See
+      [docs/http.md](docs/http.md)
 - [ ] **Collection formats, all native and equal**: Bruno `.bru` files,
       OpenCollection YAML, Hermetic `.toml`, and REST Client `.http` files,
       each read and written, so a Bruno or REST Client repo opens in

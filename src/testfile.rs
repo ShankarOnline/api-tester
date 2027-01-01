@@ -243,6 +243,8 @@ impl TestFile {
             crate::bruno::load(path)
         } else if crate::http_file::is_http(path) {
             crate::http_file::load(path)
+        } else if crate::http_file::is_http_folder(path) {
+            crate::http_file::load_dir(path)
         } else {
             Self::load(path)
         }

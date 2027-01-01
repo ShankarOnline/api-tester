@@ -40,7 +40,7 @@
 
   async function openCollection(path?: string) {
     if (!path) {
-      const picked = await open({ directory: true, title: "Open a Bruno collection (the folder with bruno.json or opencollection.yml)" });
+      const picked = await open({ directory: true, title: "Open a collection (a Bruno collection's folder, or a folder of .http files)" });
       if (!picked) return;
       path = picked;
     }
@@ -130,8 +130,8 @@
 <div class={["collection", { gone: hidden }]}>
   {#if !collection}
     <div class="empty">
-      <h2>Open a Bruno collection</h2>
-      <p>Pick the folder that has <code>bruno.json</code> (or <code>opencollection.yml</code>) in it. Its requests stay as <code>.bru</code> files: Hermetic edits them in place, so Bruno and git see the same files.</p>
+      <h2>Open a collection</h2>
+      <p>Pick a Bruno collection's folder (with <code>bruno.json</code> or <code>opencollection.yml</code> in it), or a folder of REST Client <code>.http</code> files. Requests stay in their files: Hermetic edits them in place, so Bruno, your editor and git see the same files.</p>
       <button type="button" class="primary" onclick={() => openCollection()}>Open collection…</button>
       {#if openError}<p class="bad" role="alert">{openError}</p>{/if}
     </div>
@@ -151,7 +151,7 @@
             {collection.branch}
           </span>
         {/if}
-        <label class="chip env" title="Environment (environments/*.bru)">
+        <label class="chip env" title={collection.http ? "Environment (http-client.env.json or VS Code settings)" : "Environment (environments/*)"}>
           <span class="visually-hidden">Environment</span>
           <select bind:value={env}>
             <option value="">No environment</option>

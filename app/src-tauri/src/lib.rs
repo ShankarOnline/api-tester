@@ -20,6 +20,7 @@ use hermetic::runner::{self, Exchange, Tally, TestResult};
 use hermetic::signature::Scheme;
 use hermetic::testfile::TestFile;
 use hermetic::vars::Vars;
+use hermetic::{http_edit, http_file};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::JoinHandle;
@@ -689,15 +690,58 @@ struct Collection {
     notes: Vec<String>,
     /// OpenCollection YAML rather than .bru files.
     yaml: bool,
+    /// A folder of `.http` files rather than a Bruno collection.
+    http: bool,
+}
+
+/// Opens a folder of `.http` files (or the folder of one) as a collection.
+fn open_http_collection(path: &Path) -> Result<Collection, String> {
+    let root = if path.is_file() {
+        path.parent().unwrap_or(Path::new(".")).to_path_buf()
+    } else {
+        path.to_path_buf()
+    };
+    let tree = http_file::tree(&root).map_err(|e| one_line(&format!("{e:#}")))?;
+    let (vars, envs, notes) = match http_file::load_dir(&root) {
+        Ok(file) => (
+            file.vars.keys().cloned().collect(),
+            file.env
+                .iter()
+                .map(|(name, vars)| (name.clone(), vars.keys().cloned().collect()))
+                .collect(),
+            file.notes,
+        ),
+        Err(e) => (
+            Vec::new(),
+            BTreeMap::new(),
+            vec![one_line(&format!("{e:#}"))],
+        ),
+    };
+    Ok(Collection {
+        branch: git_branch(&root.join(".")),
+        yaml: false,
+        http: true,
+        root,
+        tree,
+        envs,
+        vars,
+        notes,
+    })
 }
 
 /// Opens the Bruno collection holding `path` (its folder, or any folder
 /// or file in it).
 #[tauri::command]
 fn open_collection(path: String) -> Result<Collection, String> {
-    let root = bruno::find_root(Path::new(&path)).ok_or_else(|| {
-        format!("{path} is not a Bruno collection: there's no bruno.json or opencollection.yml in it or above it")
-    })?;
+    let Some(root) = bruno::find_root(Path::new(&path)) else {
+        let p = Path::new(&path);
+        if http_file::is_http(p) || http_file::is_http_folder(p) {
+            return open_http_collection(p);
+        }
+        return Err(format!(
+            "{path} is not a collection: there's no bruno.json or opencollection.yml in it or above it, and no .http files in it"
+        ));
+    };
     let tree = bruno::tree(&root).map_err(|e| one_line(&format!("{e:#}")))?;
     // Loading checks every file; a collection with a broken file still
     // opens, with the problem as a note.
@@ -719,6 +763,7 @@ fn open_collection(path: String) -> Result<Collection, String> {
     Ok(Collection {
         branch: git_branch(&root.join(bruno::MARKER)),
         yaml: bruno::is_yaml_collection(&root),
+        http: false,
         root,
         tree,
         envs,
@@ -733,10 +778,54 @@ struct BruOpened {
     request: BruRequest,
     /// What Hermetic can't run yet in this request.
     notes: Vec<String>,
+    /// More names it can use: a `.http` file's variables, and
+    /// `name.response` for each named request (for its response values).
+    known: Vec<String>,
+}
+
+/// One request of a `.http` file: the file's text, the file and its index.
+fn http_request(path: &str) -> Result<Option<(String, PathBuf, usize)>, String> {
+    let Some((file, index)) = http_file::split_request_path(path) else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("could not read {}: {e}", file.display()))?;
+    Ok(Some((text, file, index)))
 }
 
 #[tauri::command]
 fn open_bru(path: String) -> Result<BruOpened, String> {
+    if let Some((text, file, index)) = http_request(&path)? {
+        let parsed = http_file::HttpFile::parse(&text);
+        let request = parsed
+            .requests
+            .get(index)
+            .ok_or("that request isn't in the file any more: open the folder again")?;
+        let notes = http_file::load_text(&file, &text)
+            .map(|f| {
+                f.tests
+                    .get(index)
+                    .map(|t| t.notes.clone())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_else(|e| vec![one_line(&format!("{e:#}"))]);
+        let known = parsed
+            .vars
+            .iter()
+            .map(|(name, _)| name.clone())
+            .chain(
+                parsed
+                    .requests
+                    .iter()
+                    .filter_map(|r| r.name.as_ref().map(|n| format!("{n}.response"))),
+            )
+            .collect();
+        return Ok(BruOpened {
+            request: http_edit::read(request),
+            notes,
+            known,
+        });
+    }
     let file = bruno::read(Path::new(&path)).map_err(|e| one_line(&format!("{e:#}")))?;
     let stem = Path::new(&path)
         .file_stem()
@@ -754,6 +843,7 @@ fn open_bru(path: String) -> Result<BruOpened, String> {
     Ok(BruOpened {
         request: BruRequest::read(&file, &stem),
         notes,
+        known: Vec::new(),
     })
 }
 
@@ -773,6 +863,15 @@ fn is_bru(path: &str) -> bool {
 /// Saves a request into its `.bru` file, changing only what changed.
 #[tauri::command]
 fn save_bru(path: String, request: BruRequest) -> Result<(), String> {
+    if let Some((text, file, index)) = http_request(&path)? {
+        // One request of a .http file: only its changed parts are rewritten.
+        let saved =
+            http_edit::apply(&text, index, &request).map_err(|e| one_line(&format!("{e:#}")))?;
+        if let Some(new) = saved {
+            write_atomically(&file, &new)?;
+        }
+        return Ok(());
+    }
     if !is_bru(&path) {
         // OpenCollection YAML: only the parts that changed are rewritten.
         let text =
@@ -806,6 +905,21 @@ fn bru_request(
     env: Option<&str>,
     saved: &Vars,
 ) -> Result<(hermetic::testfile::TestCase, Vars), String> {
+    if let Some((text, file, index)) = http_request(path)? {
+        let edited = http_edit::apply(&text, index, request)
+            .map_err(|e| one_line(&format!("{e:#}")))?
+            .unwrap_or(text);
+        let loaded =
+            http_file::load_text(&file, &edited).map_err(|e| one_line(&format!("{e:#}")))?;
+        let mut vars = loaded.vars.clone();
+        vars.extend(loaded.overrides(env, saved).map_err(|e| format!("{e:#}"))?);
+        let case = loaded
+            .tests
+            .into_iter()
+            .nth(index)
+            .ok_or("that request isn't in the file any more")?;
+        return Ok((case, vars));
+    }
     let (_, file) = bru_with(path, request)?;
     let loaded =
         bruno::load_edited(Path::new(path), &file).map_err(|e| one_line(&format!("{e:#}")))?;
@@ -854,6 +968,9 @@ fn curl_bru(
 /// after it, next in the folder's order. Returns its path.
 #[tauri::command]
 fn new_bru(dir: String, name: String) -> Result<String, String> {
+    if bruno::find_root(Path::new(&dir)).is_none() {
+        return new_http(&dir, &name);
+    }
     // A request in the collection's own format.
     let yaml = bruno::find_root(Path::new(&dir)).is_some_and(|r| bruno::is_yaml_collection(&r));
     let ext = if yaml { "yml" } else { "bru" };
@@ -887,6 +1004,42 @@ fn new_bru(dir: String, name: String) -> Result<String, String> {
     };
     std::fs::write(&path, text).map_err(|e| format!("could not create {}: {e}", path.display()))?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// A new request in a folder of `.http` files: added to the end of the
+/// file, or (in a folder) a new file holding it. Returns its path.
+fn new_http(dir: &str, name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("give the request a name".into());
+    }
+    let target = Path::new(dir);
+    let file = if http_file::is_http(target) {
+        target.to_path_buf()
+    } else {
+        let stem: String = name
+            .chars()
+            .map(|c| {
+                if "<>:\"/\\|?*".contains(c) || c.is_control() {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let mut path = target.join(format!("{stem}.http"));
+        let mut n = 2;
+        while path.exists() {
+            path = target.join(format!("{stem} {n}.http"));
+            n += 1;
+        }
+        path
+    };
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let new = http_edit::append_request(&text, name);
+    write_atomically(&file, &new)?;
+    let count = http_file::HttpFile::parse(&new).requests.len();
+    Ok(http_file::request_path(&file, count - 1))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

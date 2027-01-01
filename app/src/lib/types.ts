@@ -179,6 +179,8 @@ export interface BruRequest {
 export interface BruOpened {
   request: BruRequest;
   notes: string[];
+  /** More names it can use: a .http file's variables and named requests. */
+  known: string[];
 }
 
 /** A folder or request in a Bruno collection. */
@@ -200,4 +202,6 @@ export interface Collection {
   notes: string[];
   /** OpenCollection YAML rather than .bru files. */
   yaml: boolean;
+  /** A folder of .http files rather than a Bruno collection. */
+  http: boolean;
 }

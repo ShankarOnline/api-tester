@@ -110,7 +110,9 @@ order, with file variables, `{{$guid}}` and the other generated values,
 environments from `http-client.env.json` or VS Code's settings, and
 `{{login.response.body.$.token}}` passing values from one response to the
 next request. A `# @assert res.status eq 200` comment adds a check, and the
-other tools read it as a comment. See [docs/http.md](docs/http.md).
+other tools read it as a comment. The app's **Collections** screen opens a
+folder of them as a tree and edits them request by request. See
+[docs/http.md](docs/http.md).
 
 ## Build from source
 
