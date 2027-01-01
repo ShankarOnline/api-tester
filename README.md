@@ -64,6 +64,7 @@ they open normally. The Windows and Linux builds are not code-signed yet:
 
 ```sh
 hermetic send https://example.com                   # one request
+hermetic send https://example.com/api --filter '$.items[*].id'   # part of its JSON
 hermetic test samples/example.toml                  # run test files
 hermetic test api/*.toml --env staging              # ... in an environment
 hermetic test api/ --report report.html --junit junit.xml  # ... with reports for CI

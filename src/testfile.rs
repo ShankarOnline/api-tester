@@ -170,7 +170,7 @@ pub struct TestCase {
     pub json: Option<Value>,
     #[serde(default)]
     pub expect: Expect,
-    /// Variable name -> JSON Pointer into the response body. Saved only
+    /// Variable name -> JSON Pointer (or JSONPath) into the response body. Saved only
     /// when the test passes, for the tests after it to use.
     #[serde(default)]
     pub save: BTreeMap<String, String>,
@@ -232,7 +232,8 @@ pub struct Expect {
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     pub body_contains: Option<String>,
-    /// JSON Pointer (like "/user/id") -> expected value.
+    /// JSON Pointer (like "/user/id") or JSONPath (like "$.user.id") ->
+    /// expected value.
     #[serde(default)]
     pub json: BTreeMap<String, Value>,
 }
@@ -553,9 +554,7 @@ impl TestCase {
         self.expect.validate().context("in [test.expect]")?;
         for (name, pointer) in &self.save {
             check_name(name).context("in save")?;
-            if !pointer.starts_with('/') {
-                bail!("save {name} = {pointer:?} must be a JSON Pointer like \"/user/id\"");
-            }
+            crate::query::check_key(pointer).with_context(|| format!("in save {name}"))?;
         }
         if let Some(webhook) = &self.webhook {
             webhook.validate().context("in [test.webhook]")?;
@@ -699,9 +698,7 @@ impl Expect {
             HeaderName::try_from(name).with_context(|| format!("bad header name {name:?}"))?;
         }
         for pointer in self.json.keys() {
-            if !pointer.starts_with('/') {
-                bail!("json key {pointer:?} must be a JSON Pointer like \"/user/id\"");
-            }
+            crate::query::check_key(pointer).context("in json")?;
         }
         Ok(())
     }

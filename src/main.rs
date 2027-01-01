@@ -261,6 +261,11 @@ struct SendArgs {
     #[arg(short = 'd', long)]
     data: Option<String>,
 
+    /// Print only part of a JSON response: a JSONPath (`$.items[*].id`),
+    /// a JSON Pointer (`/items/0/id`) or a query like `..items.id`.
+    #[arg(short, long, value_name = "QUERY")]
+    filter: Option<String>,
+
     /// Give up after this many seconds.
     #[arg(long, default_value_t = 30)]
     timeout: u64,
@@ -651,6 +656,21 @@ async fn send(args: SendArgs) -> Result<()> {
 
     // writeln! returns an error instead of panicking like println! does.
     let mut out = io::stdout().lock();
+    if let Some(query) = &args.filter {
+        // Just the part asked for, for a script or a pipe to read.
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .context("could not read response body")?;
+        let found = hermetic::query::filter(&body, query)
+            .with_context(|| format!("in the {status} response"))?;
+        match found {
+            serde_json::Value::String(text) => writeln!(out, "{text}")?,
+            other => writeln!(out, "{}", serde_json::to_string_pretty(&other)?)?,
+        }
+        return Ok(());
+    }
     writeln!(out, "{:?} {}", response.version(), response.status())?;
     for (name, value) in response.headers() {
         writeln!(

@@ -1426,6 +1426,14 @@ fn write_text(
     write_atomically(&path, &out)
 }
 
+/// Part of a JSON response, laid out: `query` is a JSONPath, a JSON
+/// Pointer or a Bruno query (see `hermetic::query`).
+#[tauri::command]
+fn filter_json(body: String, query: String) -> Result<String, String> {
+    let value = hermetic::query::filter(&body, &query).map_err(|e| one_line(&format!("{e:#}")))?;
+    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
+}
+
 /// The page says whether the editor has unsaved files.
 #[tauri::command]
 fn set_unsaved(unsaved: bool, state: tauri::State<menu::Unsaved>) {
@@ -1480,6 +1488,7 @@ pub fn run() {
             send_request,
             copy_as_curl,
             import_curl,
+            filter_json,
             open_collection,
             import_collection,
             open_bru,

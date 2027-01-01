@@ -61,10 +61,27 @@ One set of objects serves scripts written for any of the three tools.
 - `res.status`, `res.body` (parsed if it's JSON), `res.headers`,
   `res.responseTime`, `res.getStatus()`, `res.getHeader(name)`,
   `res.getBody()`, and `res("items[0].id")` to query the body
+  ([below](#querying-the-response))
 - `test(name, fn)` and `expect(value)`: `to.equal`, `eql`, `a` / `an`,
   `include`, `property`, `lengthOf`, `above` / `below` / `least` / `most`,
   `within`, `match`, `oneOf`, `keys`, `members`, `ok` / `true` / `false` /
   `null` / `undefined` / `exist` / `empty`, and `not` before any of them
+
+### Querying the response
+
+`res(path)` picks values out of a JSON body with Bruno's query:
+
+```js
+res("customer.orders.items.amount")   // every amount, as one list
+res("..amount")                       // the same: ".." looks at any depth
+res("..items[0].amount")              // [n] indexes
+res("..items[?].amount", (i) => i.amount > 20)   // [?] filters with a function
+res("..items[?]", { id: 2 })                     // or an object to match
+res("..amount[?]", (a) => a * 2)                 // a function can map, too
+```
+
+A name reaches into every item of a list, nothing found is `undefined`,
+and each `[?]` takes the next argument.
 
 **Postman**
 

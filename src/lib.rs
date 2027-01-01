@@ -22,6 +22,7 @@ pub mod keychain;
 pub mod mock;
 pub mod openapi;
 pub mod opencollection;
+pub mod query;
 pub mod report;
 pub mod runner;
 pub mod script;

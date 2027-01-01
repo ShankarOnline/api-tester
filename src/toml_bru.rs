@@ -30,6 +30,10 @@ fn kv(name: &str, value: &str) -> Kv {
 
 /// `/items/0/id` as `res.body.items[0].id`.
 fn pointer_to_expr(pointer: &str) -> String {
+    // A JSONPath is shown (and kept) as it is.
+    if pointer.starts_with('$') {
+        return pointer.to_string();
+    }
     let mut out = String::from("res.body");
     for part in pointer.split('/').skip(1) {
         let key = part.replace("~1", "/").replace("~0", "~");
@@ -51,6 +55,11 @@ fn pointer_to_expr(pointer: &str) -> String {
 
 /// `res.body.items[0].id` as `/items/0/id`; None for anything else.
 fn expr_to_pointer(expr: &str) -> Option<String> {
+    if expr.starts_with('$') {
+        return crate::query::check_key(expr)
+            .is_ok()
+            .then(|| expr.to_string());
+    }
     match Expr::parse(expr)? {
         Expr::Body(keys) => Some(
             keys.iter()
@@ -339,8 +348,8 @@ pub fn write(old: &EditTest, new: &BruRequest) -> Result<EditTest> {
                 test.expect_json.push(value_row(&pointer, value));
             }
             _ => bail!(
-                "a .toml test checks res.status eq, res.headers.NAME eq, res.body contains and \
-                 res.body.PATH eq, not {expr} {op}"
+                "a .toml test checks res.status eq, res.headers.NAME eq, res.body contains, \
+                 res.body.PATH eq and a JSONPath ($.path) eq, not {expr} {op}"
             ),
         }
     }
@@ -355,7 +364,7 @@ pub fn write(old: &EditTest, new: &BruRequest) -> Result<EditTest> {
                 json: false,
             }),
             _ => bail!(
-                "a .toml test saves a value from the JSON body, like res.body.id, not {}",
+                "a .toml test saves a value from the JSON body, like res.body.id or $.id, not {}",
                 v.value
             ),
         })

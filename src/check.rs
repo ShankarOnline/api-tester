@@ -47,11 +47,12 @@ pub fn check(expect: &Expect, response: &Response) -> Vec<String> {
             Err(e) => failures.push(format!("json: body is not valid JSON ({e})")),
             Ok(body) => {
                 for (pointer, expected) in &expect.json {
-                    match body.pointer(pointer) {
-                        None => failures.push(format!("json {pointer}: missing")),
-                        Some(actual) if actual != expected => failures
+                    match crate::query::lookup(&body, pointer) {
+                        Err(e) => failures.push(format!("json {pointer}: {e:#}")),
+                        Ok(None) => failures.push(format!("json {pointer}: missing")),
+                        Ok(Some(actual)) if actual != *expected => failures
                             .push(format!("json {pointer}: expected {expected}, got {actual}")),
-                        Some(_) => {}
+                        Ok(Some(_)) => {}
                     }
                 }
             }

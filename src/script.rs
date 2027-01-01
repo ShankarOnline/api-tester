@@ -545,15 +545,77 @@ const PRELUDE: &str = r#"
   let res;
   if (rs) {
     const body = parse(rs.body);
-    const query = (path) => {
-      let v = body;
-      for (const part of String(path).replace(/\[(\d+)\]/g, ".$1").split(".").filter(Boolean)) {
-        if (v === null || v === undefined) return undefined;
-        v = v[part];
+    // Bruno's query (ported from packages/bruno-query): a name reaches
+    // into every item of an array, ".." searches at any depth, [n]
+    // indexes, and [?] takes the next argument: a filter or mapper
+    // function, or an object whose fields an item must have.
+    const qnorm = (value) => {
+      if (!Array.isArray(value)) return value;
+      const values = [];
+      for (const item of value) {
+        const v = qnorm(item);
+        if (v != null) values.push(...(Array.isArray(v) ? v : [v]));
       }
-      return v;
+      return values.length ? values : undefined;
     };
-    res = function (path) { return query(path); };
+    const qvalue = (source, prop, deep) => {
+      if (typeof source !== "object" || source === null) return undefined;
+      let value;
+      if (Array.isArray(source)) {
+        value = source.map((item) => qvalue(item, prop, deep));
+      } else {
+        value = source[prop];
+        if (deep) {
+          value = [value];
+          for (const [key, item] of Object.entries(source)) {
+            if (key !== prop && typeof item === "object") value.push(qvalue(item, prop, deep));
+          }
+        }
+      }
+      return qnorm(value);
+    };
+    const qfilter = (source, funOrObj) => {
+      const fun = typeof funOrObj === "object"
+        ? (item) => Object.entries(funOrObj).every(([k, v]) => item[k] === v)
+        : funOrObj;
+      const isArray = Array.isArray(source);
+      const result = [];
+      for (const item of isArray ? source : [source]) {
+        if (item == null) continue;
+        const value = fun(item);
+        if (value === true) result.push(item);
+        else if (value != null && value !== false) result.push(value);
+      }
+      return qnorm(isArray ? result : result[0]);
+    };
+    const query = (path, ...fns) => {
+      const paths = String(path).replace(/\s+/g, "")
+        .split(/(\.{1,2}|\[\?\]|\[\d+\])/g)
+        .filter((s) => s.length > 0)
+        .map((str) => {
+          str = str.replace(/\[|\]/g, "");
+          const index = parseInt(str);
+          return isNaN(index) ? str : index;
+        });
+      let source = body, index = 0, lookbehind = "", funIndex = 0;
+      while (source != null && index < paths.length) {
+        const token = paths[index++];
+        if (token === ".." || token === ".") {
+          // a separator
+        } else if (token === "?") {
+          const fun = fns[funIndex++];
+          if (fun == null) throw new Error("missing function for " + lookbehind);
+          source = qfilter(source, fun);
+        } else if (typeof token === "number") {
+          source = qnorm(source[token]);
+        } else {
+          source = qvalue(source, token, lookbehind === "..");
+        }
+        lookbehind = token;
+      }
+      return source;
+    };
+    res = function (path, ...fns) { return query(path, ...fns); };
     Object.assign(res, {
       status: rs.status,
       headers: hobj(rs.headers),
@@ -817,6 +879,25 @@ mod tests {
         assert_eq!(out.tests.len(), 4);
         assert_eq!(out.vars["id"], 42);
         assert_eq!(out.vars["ct"], "application/json");
+    }
+
+    #[test]
+    fn res_queries_like_brunos() {
+        let out = run_with(
+            r#"
+            test("deep", () => expect(res("..id")).to.eql([42, 7]));
+            test("index", () => expect(res("items[0].id")).to.equal(7));
+            test("filter", () => expect(res("items[?].id", (i) => i.id > 5)).to.eql([7]));
+            test("object filter", () => expect(res("items[?]", { id: 7 })).to.eql([{ id: 7 }]));
+            test("mapper", () => expect(res("tags[?]", (t) => t + "!")).to.eql(["a!", "b!"]));
+            test("missing", () => expect(res("nope.deeper")).to.equal(undefined));
+            "#,
+            Phase::PostResponse,
+            true,
+        )
+        .unwrap();
+        assert!(out.tests.iter().all(|t| t.ok), "{:?}", out.tests);
+        assert_eq!(out.tests.len(), 6);
     }
 
     #[test]

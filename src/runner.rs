@@ -819,9 +819,10 @@ fn save(case: &TestCase, response: &Response) -> Result<Vars, String> {
         let body: Value = serde_json::from_str(&response.body)
             .map_err(|e| format!("save: body is not valid JSON ({e})"))?;
         for (name, pointer) in &case.save {
-            match body.pointer(pointer) {
-                Some(value) => saved.insert(name.clone(), value.clone()),
-                None => return Err(format!("save {name}: {pointer} not found in response")),
+            match crate::query::lookup(&body, pointer) {
+                Ok(Some(value)) => saved.insert(name.clone(), value),
+                Ok(None) => return Err(format!("save {name}: {pointer} not found in response")),
+                Err(e) => return Err(format!("save {name}: {e:#}")),
             };
         }
     }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import BodyView from "./BodyView.svelte";
   import type { Exchange } from "./types";
 
@@ -16,6 +17,36 @@
   } = $props();
 
   const x = $derived(result?.exchange ?? null);
+
+  // A filter over a JSON body: kept while requests are sent again, so the
+  // same part of each new response shows.
+  let filter = $state("");
+  let filtered = $state<{ text: string; error: string } | null>(null);
+  const isJson = $derived.by(() => {
+    if (!x?.body) return false;
+    try {
+      JSON.parse(x.body);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  $effect(() => {
+    const body = x?.body;
+    const query = filter.trim();
+    if (!body || !query || !isJson) {
+      filtered = null;
+      return;
+    }
+    let stale = false;
+    invoke<string>("filter_json", { body, query }).then(
+      (text) => !stale && (filtered = { text, error: "" }),
+      (e) => !stale && (filtered = { text: "", error: String(e) }),
+    );
+    return () => {
+      stale = true;
+    };
+  });
 
   function size(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
@@ -54,7 +85,23 @@
         <p class="hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> sends · <kbd>Ctrl</kbd> + <kbd>S</kbd> saves</p>
       </div>
     {:else if tab === "response"}
-      <BodyView text={x.body} />
+      {#if isJson}
+        <div class="filter">
+          <input
+            type="search"
+            bind:value={filter}
+            placeholder="Filter: $.items[*].id  or  ..items.id"
+            aria-label="Filter the response body"
+            aria-invalid={filtered?.error ? "true" : undefined}
+            spellcheck="false"
+          />
+        </div>
+      {/if}
+      {#if filtered?.error}
+        <p class="error" role="alert">{filtered.error}</p>
+      {:else}
+        <BodyView text={filtered ? filtered.text : x.body} />
+      {/if}
     {:else if tab === "headers"}
       <table class="kv"><tbody>{#each x.headers as [k, v], i (i)}<tr><th scope="row">{k}</th><td>{v}</td></tr>{/each}</tbody></table>
     {:else if tab === "sent"}
@@ -99,6 +146,9 @@
   sup.good { color: var(--good); }
   sup.bad { color: var(--bad); }
   .pane-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 2px 20px; }
+  .filter { margin: 0 0 10px; }
+  .filter input { width: 100%; box-sizing: border-box; min-height: 30px; font: 13px var(--mono); }
+  .filter input[aria-invalid="true"] { border-color: var(--bad); }
   .waiting { padding: 30px 8px; color: var(--muted); text-align: center; }
   .hint { margin: 8px 0; color: var(--muted); font-size: 13px; }
   h4 { margin: 4px 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); }

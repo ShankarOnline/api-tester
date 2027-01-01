@@ -168,8 +168,11 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 
 - [ ] **Git built in, in Rust** (gitoxide): changed files, diff before
       saving, commit and pull from the app
-- [ ] Response queries and filters (ports `bruno-query`); GraphQL, gRPC and
-      WebSocket requests
+- [x] **Response queries and filters**: JSONPath in test files
+      (`expect.json`, `save`), Bruno's `res('..items[?].id', fn)` in scripts
+      (ports `bruno-query`), a filter box on the response in the app and
+      `hermetic send --filter`
+- [ ] GraphQL, gRPC and WebSocket requests
 - [ ] Security: a CycloneDX SBOM with each release, `cargo deny` and
       `cargo audit` in CI, signed Windows builds, checksums for every download
 - [ ] Nix packaging for the desktop app (crane + bun2nix)

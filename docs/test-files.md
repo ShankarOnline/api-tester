@@ -98,7 +98,7 @@ but not `NAME`, is an error.
 | `headers` | Table of request headers. |
 | `body` | A raw request body (text). |
 | `json` | A request body as JSON; also sets `Content-Type: application/json`. Use `body` or `json`, not both. |
-| `save` | Table of `variable = "/json/pointer"`: values taken from the response for later tests. Saved only when the test passes. |
+| `save` | Table of `variable = "/json/pointer"` (or a JSONPath, `"$.items[0].id"`): values taken from the response for later tests. Saved only when the test passes. |
 | `replay` | Send a recorded webhook fixture (see below) instead of `body`/`json`. |
 | `sign` | Sign the request body: `{ scheme = "stripe", secret_env = "STRIPE_SECRET" }`. |
 | `[test.expect]` | What the response must look like. |
@@ -113,10 +113,23 @@ Anything left out is not checked.
 | `status` | The exact status code, 100–599. |
 | `headers` | Table of header name → exact value (names not case-sensitive). |
 | `body_contains` | The body contains this text. |
-| `json` | Table of JSON Pointer → expected value, like `{ "/user/id" = 42, "/ok" = true }`. |
+| `json` | Table of JSON Pointer or JSONPath → expected value, like `{ "/user/id" = 42, "/ok" = true }`. |
 
 JSON Pointers ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)) start
 with `/` and name keys and array indexes: `/items/0/id`.
+
+A key that starts with `$` is a JSONPath
+([RFC 9535](https://www.rfc-editor.org/rfc/rfc9535)), for when the place
+isn't fixed:
+
+```toml
+expect.json = { "$.items[?(@.sku == 'tea')].price" = [450], "$.items[*].id" = [1, 2, 3] }
+save = { first_id = "$.items[0].id" }
+```
+
+A path that names one place (`$.items[0].id`) gives that value; one with
+a wildcard, filter, slice or `..` gives the list of matches, even when
+one matched.
 
 ## Scripts
 
