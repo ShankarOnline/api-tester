@@ -58,6 +58,8 @@ export type Outcome =
 /** A "test-result" event: one test's result, sent as soon as it is known. */
 export interface TestResultEvent {
   path: string;
+  /** Which time through, from 1 (0 when it runs once). */
+  iteration: number;
   index: number;
   name: string;
   outcome: Outcome;

@@ -69,17 +69,26 @@ pub enum Outcome {
     },
 }
 
-/// Runs every test in every file, in order, in environment `env` if one is
-/// given. Returns true if all passed.
-pub async fn run_files(
-    paths: &[PathBuf],
-    env: Option<&str>,
-    cli_vars: &Vars,
-    timeout: Duration,
-    developer: bool,
-) -> Result<bool> {
-    let run = run_files_seeing(paths, env, cli_vars, timeout, developer, None).await?;
-    Ok(run.tally.failed == 0)
+/// How to run: the environment and variables, and the suite options.
+#[derive(Default)]
+pub struct RunOptions<'a> {
+    pub env: Option<&'a str>,
+    /// --var values: they win over everything else.
+    pub vars: Vars,
+    /// Give up on each request after this long (30 s if zero).
+    pub timeout: Duration,
+    /// Let scripts run external commands.
+    pub developer: bool,
+    /// Check every response against this OpenAPI description.
+    pub contract: Option<&'a Contract>,
+    /// Stop at the first test that fails.
+    pub bail: bool,
+    /// Run everything this many times (0: once, or once per data row).
+    pub iterations: usize,
+    /// A data file's rows: each iteration gets the next one as variables.
+    pub data: Vec<Vars>,
+    /// Play responses from this cassette, or record them into it.
+    pub cassette: Option<crate::cassette::Cassette>,
 }
 
 /// One file's part of a run.
@@ -111,39 +120,62 @@ impl Run {
     }
 }
 
-/// Like [`run_files`], and also hands back every result with what was
-/// sent and received (for reports and `hermetic docs`). With a
-/// `contract`, each response is also checked against it: a test whose
-/// response breaks it fails. (Values it saved still reach the tests
-/// after it.)
-pub async fn run_files_seeing(
-    paths: &[PathBuf],
-    env: Option<&str>,
-    cli_vars: &Vars,
-    timeout: Duration,
-    developer: bool,
-    contract: Option<&Contract>,
-) -> Result<Run> {
+/// Runs every test in every file, in order, and hands back every result
+/// with what was sent and received (for reports and `hermetic docs`).
+/// With a `contract`, each response is also checked against it: a test
+/// whose response breaks it fails. (Values it saved still reach the tests
+/// after it.) With a cassette, responses are played from it or recorded.
+pub async fn run_files_seeing(paths: &[PathBuf], mut options: RunOptions<'_>) -> Result<Run> {
+    match options.cassette.take() {
+        Some(cassette) => crate::cassette::scope(cassette, run_all(paths, &options)).await,
+        None => run_all(paths, &options).await,
+    }
+}
+
+async fn run_all(paths: &[PathBuf], options: &RunOptions<'_>) -> Result<Run> {
+    let env = options.env;
+    let developer = options.developer;
+    let contract = options.contract;
+    let timeout = if options.timeout.is_zero() {
+        Duration::from_secs(30)
+    } else {
+        options.timeout
+    };
     let started_at = Instant::now();
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
     // Load and check every file first, so a mistake in one fails before
     // any request is sent.
+    let iterations = match (options.iterations, options.data.len()) {
+        (0, 0) => 1,
+        (0, rows) => rows,
+        (n, _) => n,
+    };
+    // Each iteration's variables: its data row, then --var on top.
+    let iteration_vars = |i: usize| -> Vars {
+        let mut vars = options
+            .data
+            .get(i % options.data.len().max(1))
+            .cloned()
+            .unwrap_or_default();
+        vars.extend(options.vars.clone());
+        vars
+    };
     let files = paths
         .iter()
         .map(|path| {
             let mut file = TestFile::load_any(path)?;
             file.set_developer_mode(developer);
-            let overrides = file
-                .overrides(env, cli_vars)
-                .and_then(|vars| file.check_variables(&vars).map(|()| vars))
+            // Check with the first iteration's values (the rows share names).
+            file.overrides(env, &iteration_vars(0))
+                .and_then(|vars| file.check_variables(&vars))
                 .with_context(|| format!("in {}", path.display()))?;
-            Ok((path, file, overrides))
+            Ok((path, file))
         })
         .collect::<Result<Vec<_>>>()?;
     if let Some(env) = env
-        && files.iter().all(|(_, file, _)| file.env.is_empty())
+        && files.iter().all(|(_, file)| file.env.is_empty())
     {
         anyhow::bail!("--env {env}: none of the files has environments ([env.NAME] tables)");
     }
@@ -153,49 +185,71 @@ pub async fn run_files_seeing(
     let mut total = Tally::default();
     let mut runs = Vec::new();
 
-    for (path, file, overrides) in &files {
-        writeln!(out, "{}", path.display())?;
-        for note in &file.notes {
-            writeln!(out, "  ! {note}")?;
+    let mut stopped = false;
+    'run: for iteration in 0..iterations {
+        if iterations > 1 {
+            writeln!(out, "Iteration {} of {iterations}", iteration + 1)?;
         }
-        let mut results = Vec::new();
-        let mut broke = 0;
-        let mut tally = run_file_with(&client, file, overrides, |result| {
-            let mut result = result.clone();
-            if let (Some(contract), Some(seen)) = (contract, result.seen.as_deref()) {
-                let failures = contract.check(seen);
-                if !failures.is_empty() {
-                    result.outcome = match result.outcome {
-                        Outcome::Passed { ms } => {
-                            broke += 1;
-                            Outcome::Failed { ms, failures }
-                        }
-                        Outcome::Failed {
-                            ms,
-                            failures: mut had,
-                        } => {
-                            had.extend(failures);
-                            Outcome::Failed { ms, failures: had }
-                        }
-                        other => other,
-                    };
-                }
+        let cli_vars = iteration_vars(iteration);
+        for (path, file) in &files {
+            let overrides = file.overrides(env, &cli_vars)?;
+            let overrides = &overrides;
+            writeln!(out, "{}", path.display())?;
+            for note in &file.notes {
+                writeln!(out, "  ! {note}")?;
             }
-            print_result(&mut out, &result)?;
-            results.push(result);
-            Ok(())
-        })
-        .await?;
-        tally.passed -= broke;
-        tally.failed += broke;
-        runs.push(FileRun {
-            path: path.display().to_string(),
-            notes: file.notes.clone(),
-            results,
-        });
-        total.passed += tally.passed;
-        total.failed += tally.failed;
-        total.skipped += tally.skipped;
+            let mut results = Vec::new();
+            let mut broke = 0;
+            let (mut tally, stop) =
+                run_file_inner(&client, file, overrides, options.bail, |result| {
+                    let mut result = result.clone();
+                    if let (Some(contract), Some(seen)) = (contract, result.seen.as_deref()) {
+                        let failures = contract.check(seen);
+                        if !failures.is_empty() {
+                            result.outcome = match result.outcome {
+                                Outcome::Passed { ms } => {
+                                    broke += 1;
+                                    Outcome::Failed { ms, failures }
+                                }
+                                Outcome::Failed {
+                                    ms,
+                                    failures: mut had,
+                                } => {
+                                    had.extend(failures);
+                                    Outcome::Failed { ms, failures: had }
+                                }
+                                other => other,
+                            };
+                        }
+                    }
+                    print_result(&mut out, &result)?;
+                    results.push(result);
+                    Ok(())
+                })
+                .await?;
+            tally.passed -= broke;
+            tally.failed += broke;
+            runs.push(FileRun {
+                path: if iterations > 1 {
+                    format!("{} (iteration {})", path.display(), iteration + 1)
+                } else {
+                    path.display().to_string()
+                },
+                notes: file.notes.clone(),
+                results,
+            });
+            total.passed += tally.passed;
+            total.failed += tally.failed;
+            total.skipped += tally.skipped;
+            // A contract can fail a test the file run itself passed.
+            if options.bail && (stop || broke > 0) {
+                stopped = true;
+                break 'run;
+            }
+        }
+    }
+    if stopped {
+        writeln!(out, "\nStopped at the first failure (--bail).")?;
     }
 
     writeln!(
@@ -256,8 +310,22 @@ pub async fn run_file_with(
     client: &Client,
     file: &TestFile,
     cli_vars: &Vars,
-    mut on_result: impl FnMut(&TestResult) -> Result<()>,
+    on_result: impl FnMut(&TestResult) -> Result<()>,
 ) -> Result<Tally> {
+    Ok(run_file_inner(client, file, cli_vars, false, on_result)
+        .await?
+        .0)
+}
+
+/// [`run_file_with`], stopping after the first test that fails if `bail`.
+/// Says whether it stopped.
+pub async fn run_file_inner(
+    client: &Client,
+    file: &TestFile,
+    cli_vars: &Vars,
+    bail: bool,
+    mut on_result: impl FnMut(&TestResult) -> Result<()>,
+) -> Result<(Tally, bool)> {
     // Each file starts from its own [vars], then {{catcher}}; --var wins over
     // both, so the same file can be pointed at another server (or tell an app
     // in a container to reach the catcher at host.docker.internal).
@@ -296,7 +364,7 @@ pub async fn run_file_with(
             tally.skipped += 1;
             on_result(&TestResult {
                 index,
-                name: case.name.clone(),
+                name: shown_name(&case.name, &vars),
                 outcome: Outcome::Skipped {
                     needs: name.to_string(),
                     why,
@@ -319,7 +387,7 @@ pub async fn run_file_with(
             unavailable.extend(case.saves().cloned());
             on_result(&TestResult {
                 index,
-                name: case.name.clone(),
+                name: shown_name(&case.name, &vars),
                 outcome: Outcome::Skipped {
                     needs: String::new(),
                     why: Some(why),
@@ -342,15 +410,29 @@ pub async fn run_file_with(
             unavailable.extend(case.saves().cloned());
             Outcome::Failed { ms, failures }
         };
+        let failed = matches!(outcome, Outcome::Failed { .. });
         on_result(&TestResult {
             index,
-            name: case.name.clone(),
+            name: shown_name(&case.name, &vars),
             outcome,
             logs: ran.logs,
             seen: ran.seen.map(Box::new),
         })?;
+        if bail && failed {
+            return Ok((tally, true));
+        }
     }
-    Ok(tally)
+    Ok((tally, false))
+}
+
+/// A test's name with its variables filled in (a data file's rows tell
+/// the iterations apart), or as written if one isn't set.
+fn shown_name(name: &str, vars: &Vars) -> String {
+    if name.contains("{{") {
+        crate::vars::render(name, vars).unwrap_or_else(|_| name.to_string())
+    } else {
+        name.to_string()
+    }
 }
 
 /// What running one test came to.
@@ -425,7 +507,14 @@ async fn run_case(
     if let Some(webhook) = &rendered.webhook {
         match catcher {
             Some(c) => {
+                // Played from a cassette: the recorded webhook comes again.
+                if let Some(hook) = crate::cassette::webhook_to_play() {
+                    tokio::spawn(send_webhook(c.url(), hook));
+                }
                 let (failures, got) = wait_for_webhook(&mut c.requests, webhook).await;
+                if let Some(got) = &got {
+                    crate::cassette::saw_webhook(got);
+                }
                 ran.failures.extend(failures);
                 seen_webhook = got;
             }
@@ -452,6 +541,28 @@ async fn run_case(
         Err(failure) => ran.failures.push(failure),
     }
     ran
+}
+
+/// Sends a recorded webhook to the catcher, as the app once did.
+async fn send_webhook(catcher: String, hook: crate::cassette::Webhook) {
+    let Ok(method) = Method::from_bytes(hook.method.as_bytes()) else {
+        return;
+    };
+    let mut request = Client::new()
+        .request(
+            method,
+            format!("{}{}", catcher.trim_end_matches('/'), hook.path),
+        )
+        .body(hook.body);
+    for (k, v) in &hook.headers {
+        if !matches!(
+            k.to_ascii_lowercase().as_str(),
+            "host" | "content-length" | "connection" | "transfer-encoding"
+        ) {
+            request = request.header(k, v);
+        }
+    }
+    let _ = request.send().await;
 }
 
 /// The request as scripts see it before it's sent: placeholders not yet
@@ -853,7 +964,12 @@ async fn execute(client: &Client, case: &TestCase) -> Result<Response> {
     send(client, prepare(case)?).await
 }
 
+/// Sends a request, or plays its response from the cassette in use.
 async fn send(client: &Client, prepared: Prepared) -> Result<Response> {
+    crate::cassette::send(prepared, |p| send_direct(client, p)).await
+}
+
+async fn send_direct(client: &Client, prepared: Prepared) -> Result<Response> {
     let mut request = client
         .request(prepared.method, prepared.url)
         .headers(prepared.headers);
@@ -1579,6 +1695,133 @@ expect.json = { "/path" = "/users/7" }
             output.contains("save token: /token not found in response"),
             "{output}"
         );
+    }
+
+    /// Writes files into a new temporary folder, for a run.
+    fn temp_files(name: &str, files: &[(&str, String)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hermetic-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (path, text) in files {
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        dir
+    }
+
+    #[tokio::test]
+    async fn data_rows_and_bail() {
+        let url = serve_echo().await;
+        let dir = temp_files(
+            "data",
+            &[(
+                "t.toml",
+                r#"
+[[test]]
+name = "first"
+url = "{{base}}/u/{{user}}"
+expect.json = { "/path" = "/u/{{user}}" }
+
+[[test]]
+name = "only ada"
+url = "{{base}}/only/{{user}}"
+expect.json = { "/path" = "/only/ada" }
+
+[[test]]
+name = "after"
+url = "{{base}}/after"
+"#
+                .to_string(),
+            )],
+        );
+        let files = [dir.join("t.toml")];
+        let data = vec![
+            Vars::from([("user".to_string(), Value::from("ada"))]),
+            Vars::from([("user".to_string(), Value::from("bob"))]),
+        ];
+        let options = |bail| RunOptions {
+            vars: Vars::from([("base".to_string(), Value::from(url.clone()))]),
+            data: data.clone(),
+            bail,
+            ..Default::default()
+        };
+        let run = run_files_seeing(&files, options(false)).await.unwrap();
+        assert_eq!((run.tally.passed, run.tally.failed), (5, 1));
+        assert_eq!(run.files.len(), 2);
+        assert!(run.files[1].path.ends_with("(iteration 2)"));
+        let run = run_files_seeing(&files, options(true)).await.unwrap();
+        assert_eq!((run.tally.passed, run.tally.failed), (4, 1));
+        // Three iterations over two rows: ada, bob, ada.
+        let run = run_files_seeing(
+            &files,
+            RunOptions {
+                iterations: 3,
+                ..options(false)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((run.tally.passed, run.tally.failed), (8, 1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cassettes_record_then_play_offline() {
+        let app = fake_app().await;
+        let file = pay_file(
+            "payment.succeeded",
+            r#"path = "/hooks/payments"
+            within = 5
+            json = { "/type" = "payment.succeeded" }"#,
+        );
+        let dir = temp_files("cassette", &[("pay.toml", file)]);
+        let files = [dir.join("pay.toml")];
+        let tape = dir.join("tapes/pay.json");
+        let run_with = |base: String, record: bool| {
+            let cassette = crate::cassette::Cassette::open(&tape, record).unwrap();
+            let files = files.clone();
+            async move {
+                run_files_seeing(
+                    &files,
+                    RunOptions {
+                        vars: Vars::from([("base".to_string(), Value::from(base))]),
+                        cassette: Some(cassette),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        // Recorded against the app...
+        let run = run_with(app.clone(), false).await;
+        assert_eq!((run.tally.passed, run.tally.failed), (2, 0));
+        let text = std::fs::read_to_string(&tape).unwrap();
+        assert!(text.contains("\"hermetic_cassette\": 1"), "{text}");
+        assert!(text.contains("payment.succeeded"), "{text}");
+        // ...then played with nothing there: the responses and the webhook
+        // come from the cassette.
+        let run = run_with("http://127.0.0.1:9".to_string(), false).await;
+        assert_eq!(
+            (run.tally.passed, run.tally.failed),
+            (2, 0),
+            "{:?}",
+            run.files
+        );
+        // A request it doesn't have fails, saying so.
+        std::fs::write(
+            &files[0],
+            "[[test]]\nname = \"new\"\nurl = \"{{base}}/new\"\n",
+        )
+        .unwrap();
+        let run = run_with("http://127.0.0.1:9".to_string(), false).await;
+        let Outcome::Failed { failures, .. } = &run.files[0].results[0].outcome else {
+            panic!("{:?}", run.files)
+        };
+        assert!(
+            failures[0].contains("isn't in the cassette"),
+            "{failures:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // --- Waiting for webhooks ---------------------------------------------

@@ -819,7 +819,7 @@ fn param_example(doc: &Value, p: &Value) -> String {
     }
 }
 
-fn media_example(doc: &Value, media: &Value) -> Value {
+pub(crate) fn media_example(doc: &Value, media: &Value) -> Value {
     if let Some(e) = media.get("example") {
         return e.clone();
     }

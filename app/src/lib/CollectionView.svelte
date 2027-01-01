@@ -41,7 +41,7 @@
   }
 
   /** A run of a folder or the whole collection. */
-  let run = $state<{ path: string; name: string; results: { name: string; outcome: Outcome }[]; tally: Tally | null; error: string | null } | null>(null);
+  let run = $state<{ path: string; name: string; results: { name: string; outcome: Outcome; iteration?: number }[]; tally: Tally | null; error: string | null } | null>(null);
   let showRun = $state(false);
 
   let message = $state<{ text: string; bad: boolean } | null>(null);
@@ -136,12 +136,41 @@
   let adding = $state<string | null>(null);
   let prompt_name = $state("");
 
+  /** How folders run (a suite): remembered for each collection. */
+  type RunOptions = { bail: boolean; iterations: number; data: string };
+  let runOptions = $state<RunOptions>({ bail: false, iterations: 1, data: "" });
+  $effect(() => {
+    if (!collection) return;
+    const saved = localStorage.getItem(`run:${collection.root}`);
+    runOptions = saved ? { bail: false, iterations: 1, data: "", ...JSON.parse(saved) } : { bail: false, iterations: 1, data: "" };
+  });
+  function keepRunOptions() {
+    if (collection) localStorage.setItem(`run:${collection.root}`, JSON.stringify(runOptions));
+  }
+  async function pickData() {
+    const file = await open({ title: "A data file: one run per row", filters: [{ name: "CSV or JSON", extensions: ["csv", "json"] }] });
+    if (typeof file === "string") {
+      runOptions.data = file;
+      keepRunOptions();
+    }
+  }
+  let lastRun = $state<CollectionNode | null>(null);
+
   async function runFolder(node: CollectionNode) {
     if (run && run.tally === null && !run.error) return; // one at a time
+    lastRun = node;
     run = { path: node.path, name: node.name, results: [], tally: null, error: null };
     showRun = true;
     try {
-      run.tally = await invoke<Tally>("run_test_file", { path: node.path, env: env || null, developer });
+      run.tally = await invoke<Tally>("run_test_file", {
+        path: node.path,
+        env: env || null,
+        developer,
+        bail: runOptions.bail,
+        // With a data file, once per row unless told otherwise.
+        iterations: runOptions.iterations > 1 ? runOptions.iterations : runOptions.data ? 0 : 1,
+        data: runOptions.data || null,
+      });
     } catch (e) {
       run.error = String(e);
     }
@@ -149,7 +178,7 @@
 
   $effect(() => {
     const stop = listen<TestResultEvent>("test-result", ({ payload }) => {
-      if (run && payload.path === run.path) run.results.push({ name: payload.name, outcome: payload.outcome });
+      if (run && payload.path === run.path) run.results.push({ name: payload.name, outcome: payload.outcome, iteration: payload.iteration });
     });
     return () => void stop.then((s) => s());
   });
@@ -250,11 +279,28 @@
               </span>
             {:else if !run.error}<span class="muted">running…</span>{/if}
             <span class="spacer"></span>
+            {#if lastRun}<button type="button" disabled={running} onclick={() => runFolder(lastRun!)}>Run again</button>{/if}
             {#if current}<button type="button" onclick={() => (showRun = false)}>Back to the request</button>{/if}
+          </div>
+          <div class="run-options" role="group" aria-label="How to run">
+            <label><input type="checkbox" bind:checked={runOptions.bail} onchange={keepRunOptions} /> Stop at the first failure</label>
+            <label>Times <input type="number" min="1" max="1000" bind:value={runOptions.iterations} onchange={keepRunOptions} /></label>
+            <span class="data">
+              Data file
+              {#if runOptions.data}
+                <code title={runOptions.data}>{runOptions.data.split(/[\\/]/).pop()}</code>
+                <button type="button" class="mini" aria-label="No data file" onclick={() => { runOptions.data = ""; keepRunOptions(); }}>×</button>
+              {:else}
+                <button type="button" class="mini" onclick={pickData}>Choose…</button>
+              {/if}
+            </span>
           </div>
           {#if run.error}<p class="bad" role="alert">{run.error}</p>{/if}
           <ol class="results">
             {#each run.results as r, i (i)}
+              {#if r.iteration && r.iteration !== run.results[i - 1]?.iteration}
+                <li class="iteration">Time {r.iteration}</li>
+              {/if}
               <li class={r.outcome.kind}>
                 <span class="mark" aria-hidden="true">{r.outcome.kind === "passed" ? "✓" : r.outcome.kind === "failed" ? "✗" : "–"}</span>
                 <span class="rname">{r.name}</span>
@@ -389,6 +435,11 @@
   .tally { display: flex; gap: 10px; font-weight: 600; }
   .spacer { flex: 1; }
   .results { list-style: none; margin: 12px 0 0; padding: 0; }
+  .results > li.iteration { display: block; font-weight: 600; color: var(--muted); font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.04em; padding-top: 12px; }
+  .run-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 10px; color: var(--muted); font-size: 13px; }
+  .run-options label, .run-options .data { display: flex; align-items: center; gap: 6px; }
+  .run-options input[type="number"] { width: 64px; min-height: 26px; }
+  .run-options code { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .results > li { display: grid; grid-template-columns: 20px 1fr auto; gap: 4px 8px; padding: 6px 4px; border-bottom: 1px solid var(--line); }
   .results .mark { font-weight: 700; }
   .results .passed .mark { color: var(--good); }

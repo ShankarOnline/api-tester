@@ -105,15 +105,10 @@ impl Contract {
         })
     }
 
-    /// What's wrong with this exchange, one line each; empty if it keeps
-    /// the contract.
-    pub fn check(&self, seen: &Seen) -> Vec<String> {
-        let Ok(url) = Url::parse(&seen.url) else {
-            return Vec::new();
-        };
-        let request_path = url.path();
-        let method = seen.method.to_ascii_lowercase();
-        let found = self.prefixes.iter().find_map(|prefix| {
+    /// The documented path (like `/pets/{id}`) a request's path is, after
+    /// a server's prefix.
+    fn path_for(&self, request_path: &str) -> Option<&String> {
+        self.prefixes.iter().find_map(|prefix| {
             let rest = request_path.strip_prefix(prefix.as_str())?;
             let rest = if rest.is_empty() { "/" } else { rest };
             if !rest.starts_with('/') {
@@ -123,8 +118,56 @@ impl Contract {
                 .iter()
                 .find(|(_, re, _)| re.is_match(rest))
                 .map(|(key, ..)| key)
-        });
-        let Some(path) = found else {
+        })
+    }
+
+    /// The operation for a request, if the description has it.
+    pub fn operation(&self, method: &str, request_path: &str) -> Option<&Value> {
+        let path = self.path_for(request_path)?;
+        let item = self.resolve(&self.doc["paths"][path]);
+        item.get(method.to_ascii_lowercase())
+            .map(|o| self.resolve(o))
+    }
+
+    /// Every operation, as (METHOD, path).
+    pub fn operations(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (path, ..) in &self.paths {
+            let item = self.resolve(&self.doc["paths"][path]);
+            for m in [
+                "get", "put", "post", "delete", "options", "head", "patch", "trace",
+            ] {
+                if item.get(m).is_some() {
+                    out.push((m.to_ascii_uppercase(), path.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// What it's called in messages, like "openapi.yaml".
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn doc(&self) -> &Value {
+        &self.doc
+    }
+
+    /// A value, with its `$ref` followed.
+    pub fn resolve_ref<'a>(&'a self, value: &'a Value) -> &'a Value {
+        self.resolve(value)
+    }
+
+    /// What's wrong with this exchange, one line each; empty if it keeps
+    /// the contract.
+    pub fn check(&self, seen: &Seen) -> Vec<String> {
+        let Ok(url) = Url::parse(&seen.url) else {
+            return Vec::new();
+        };
+        let request_path = url.path();
+        let method = seen.method.to_ascii_lowercase();
+        let Some(path) = self.path_for(request_path) else {
             return vec![format!(
                 "contract: {} {request_path} is not in {}",
                 seen.method, self.name

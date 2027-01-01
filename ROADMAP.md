@@ -140,20 +140,23 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       edit of any file with syntax highlighting (HTML, JavaScript, Rust,
       Markdown, JSON, YAML, TOML and more)
 
-## Then: v0.6 to v1.0
+## Now: v0.6, runs that are the same every time
+
+- [x] **Suites**: ordered runs of folders in one environment (stop on
+      failure, repeat, data files), from the app and the CLI. See
+      [docs/suites.md](docs/suites.md).
+- [x] **Recorded API responses** (like VCR cassettes): run tests offline and
+      the same every time in CI, webhooks included
+- [x] **Mock server** from a recording or an OpenAPI file
+
+## Then: v0.7 to v1.0
 
 - [ ] Importers for Insomnia, Hoppscotch and HAR; OAuth 2's browser grants
       (authorization code, PKCE)
-- [ ] **Suites**: ordered runs of folders in one environment (stop on
-      failure, repeat, data files), from the app and the CLI
 - [ ] **Secrets never land in git**: the OS keychain and a git-ignored local
       secrets file, with a warning before a secret-looking value is saved
 - [ ] **Git built in, in Rust** (gitoxide): changed files, diff before
       saving, commit and pull from the app
-- [ ] **Recorded API responses** (like VCR cassettes): run tests offline and
-      the same every time in CI
-- [ ] **Mock server** from a recording or an OpenAPI file (ports
-      `bruno-mock-server`)
 - [ ] Response queries and filters (ports `bruno-query`); GraphQL, gRPC and
       WebSocket requests
 - [ ] Security: a CycloneDX SBOM with each release, `cargo deny` and

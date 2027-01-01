@@ -446,35 +446,79 @@ fn load_tests(path: &str, env: Option<&str>) -> Result<(TestFile, Vars), String>
 #[derive(Clone, Serialize)]
 struct FileResult<'a> {
     path: &'a str,
+    /// Which time through, counting from 1 (0 when it runs once).
+    iteration: usize,
     #[serde(flatten)]
     result: &'a TestResult,
 }
 
-/// Runs a test file, sending each result to the window as a "test-result"
-/// event as soon as it is known. Returns the totals.
+/// Runs a test file (or a collection's folder), sending each result to
+/// the window as a "test-result" event as soon as it is known. Returns the
+/// totals. As a suite: `iterations` times, or once per row of a `data`
+/// file (CSV or JSON, its values as variables), stopping at the first
+/// failure with `bail`.
 #[tauri::command]
 async fn run_test_file(
     app: AppHandle,
     path: String,
     env: Option<String>,
     developer: Option<bool>,
+    bail: Option<bool>,
+    iterations: Option<usize>,
+    data: Option<String>,
 ) -> Result<Tally, String> {
-    let (mut file, overrides) = load_tests(&path, env.as_deref())?;
+    let rows = match data.as_deref().filter(|d| !d.is_empty()) {
+        Some(d) => {
+            hermetic::suite::load_data(Path::new(d)).map_err(|e| one_line(&format!("{e:#}")))?
+        }
+        None => Vec::new(),
+    };
+    let times = match (iterations.unwrap_or(0), rows.len()) {
+        (0, 0) => 1,
+        (0, r) => r,
+        (n, _) => n,
+    };
+    let row = |i: usize| rows.get(i % rows.len().max(1)).cloned().unwrap_or_default();
+    let mut file = TestFile::load_any(Path::new(&path)).map_err(|e| one_line(&format!("{e:#}")))?;
+    file.overrides(env.as_deref(), &row(0))
+        .and_then(|vars| file.check_variables(&vars))
+        .map_err(|e| format!("{e:#}"))?;
     file.set_developer_mode(developer.unwrap_or(false));
     let client = test_client()?;
-    runner::run_file_with(&client, &file, &overrides, |result| {
-        // If the window has gone there is no one to tell: carry on.
-        let _ = app.emit(
-            "test-result",
-            FileResult {
-                path: &path,
-                result,
+    let mut total = Tally::default();
+    for i in 0..times {
+        let overrides = file
+            .overrides(env.as_deref(), &row(i))
+            .map_err(|e| format!("{e:#}"))?;
+        let iteration = if times > 1 { i + 1 } else { 0 };
+        let (tally, stopped) = runner::run_file_inner(
+            &client,
+            &file,
+            &overrides,
+            bail.unwrap_or(false),
+            |result| {
+                // If the window has gone there is no one to tell: carry on.
+                let _ = app.emit(
+                    "test-result",
+                    FileResult {
+                        path: &path,
+                        iteration,
+                        result,
+                    },
+                );
+                Ok(())
             },
-        );
-        Ok(())
-    })
-    .await
-    .map_err(|e| one_line(&format!("{e:#}")))
+        )
+        .await
+        .map_err(|e| one_line(&format!("{e:#}")))?;
+        total.passed += tally.passed;
+        total.failed += tally.failed;
+        total.skipped += tally.skipped;
+        if stopped {
+            break;
+        }
+    }
+    Ok(total)
 }
 
 fn test_client() -> Result<reqwest::Client, String> {
@@ -1592,6 +1636,7 @@ mod tests {
         };
         let json = serde_json::to_value(FileResult {
             path: "a.toml",
+            iteration: 2,
             result: &result,
         })
         .unwrap();
@@ -1600,6 +1645,7 @@ mod tests {
             json,
             serde_json::json!({
                 "path": "a.toml",
+                "iteration": 2,
                 "index": 2,
                 "name": "pays",
                 "outcome": { "kind": "failed", "ms": 5, "failures": ["status: expected 200, got 500"] }

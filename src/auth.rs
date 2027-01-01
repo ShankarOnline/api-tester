@@ -122,7 +122,12 @@ pub async fn before_send(
 ) -> Result<()> {
     match auth {
         Some(Auth::OAuth2(o)) => {
-            let token = token(client, o).await?;
+            // A cassette playing answers without a server: no token needed.
+            let token = if crate::cassette::playing() {
+                "(cassette)".to_string()
+            } else {
+                token(client, o).await?
+            };
             if o.token_placement == "url" {
                 prepared
                     .url

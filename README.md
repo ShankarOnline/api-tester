@@ -140,6 +140,13 @@ request, folder or collection. See [docs/auth.md](docs/auth.md).
 a Postman collection and its environments, or an OpenAPI description, into
 a Bruno collection, scripts and all. See [docs/import.md](docs/import.md).
 
+**Suites, data files, recorded responses and mocks**: `hermetic test
+smoke.suite.toml` runs folders in order with stop-on-failure, repeats and a
+CSV or JSON data file (one run per row). `--cassette` records responses
+once and plays them back offline after that, webhooks included, so CI runs
+are the same every time. `hermetic mock` serves a recording or an OpenAPI
+file as a local API. See [docs/suites.md](docs/suites.md).
+
 **API docs when nobody wrote any**: `hermetic docs` runs your tests and
 writes an OpenAPI 3.1 file from what they sent and got back (paths and
 parameters, JSON schemas merged across responses, status codes, auth,

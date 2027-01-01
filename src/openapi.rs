@@ -86,7 +86,7 @@ const SECRET_WORDS: &[&str] = &[
 /// What an example shows in place of a secret.
 pub const REDACTED: &str = "<redacted>";
 
-fn is_secret(name: &str) -> bool {
+pub(crate) fn is_secret(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     SECRET_WORDS.iter().any(|w| name.contains(w))
 }

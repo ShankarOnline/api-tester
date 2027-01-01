@@ -9,7 +9,9 @@ use clap::{Args, Parser, Subcommand};
 use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
 
-use hermetic::{catcher, contract, fixture, import, openapi, report, runner, signature, vars};
+use hermetic::{
+    catcher, contract, fixture, import, openapi, report, runner, signature, suite, vars,
+};
 
 /// A hermetic API testing tool.
 #[derive(Parser)]
@@ -35,6 +37,29 @@ enum Command {
     /// Turn a Postman collection or an OpenAPI 3 description into a Bruno
     /// collection (a folder of .bru files) that Hermetic and Bruno open.
     Import(ImportArgs),
+    /// Answer requests like an API would, from recorded responses (a
+    /// --cassette file) or an OpenAPI description.
+    Mock(MockArgs),
+}
+
+#[derive(Args)]
+struct MockArgs {
+    /// A cassette (recorded with `hermetic test --cassette`) or an OpenAPI
+    /// 3 description (YAML or JSON).
+    source: PathBuf,
+
+    /// Port to listen on.
+    #[arg(short, long, default_value_t = 4010)]
+    port: u16,
+
+    /// Address to listen on. Keep 127.0.0.1 unless something in a
+    /// container or on another machine must reach it.
+    #[arg(long, default_value = "127.0.0.1")]
+    host: IpAddr,
+
+    /// Don't print each request.
+    #[arg(short, long)]
+    quiet: bool,
 }
 
 #[derive(Args)]
@@ -117,7 +142,8 @@ struct CatchArgs {
 #[derive(Args)]
 struct TestArgs {
     /// Test files (.toml), REST Client files (.http, .rest), Bruno requests
-    /// (.bru, .yml), or folders of a Bruno collection to run.
+    /// (.bru, .yml), or folders of a Bruno collection to run; or one suite
+    /// file (NAME.suite.toml) that lists them with the options below.
     #[arg(required = true)]
     files: Vec<PathBuf>,
 
@@ -157,6 +183,29 @@ struct TestArgs {
     /// body must fit the schema. A response that doesn't fails its test.
     #[arg(long, value_name = "OPENAPI")]
     contract: Option<PathBuf>,
+
+    /// Stop at the first test that fails.
+    #[arg(long)]
+    bail: bool,
+
+    /// Run everything this many times.
+    #[arg(long, value_name = "N")]
+    iterations: Option<usize>,
+
+    /// A data file (CSV with a header row, or a JSON array of objects):
+    /// everything runs once per row, with the row's values as variables.
+    #[arg(long, value_name = "FILE")]
+    data: Option<PathBuf>,
+
+    /// Recorded responses: play them from FILE instead of calling the API
+    /// (offline, the same every time), or, if FILE doesn't exist yet,
+    /// call the API and record them into it.
+    #[arg(long, value_name = "FILE")]
+    cassette: Option<PathBuf>,
+
+    /// With --cassette: call the API and record the cassette again.
+    #[arg(long, requires = "cassette")]
+    record: bool,
 }
 
 #[derive(Args)]
@@ -192,6 +241,7 @@ async fn main() -> Result<ExitCode> {
         Command::Docs(args) => docs(args).await,
         Command::Import(args) => import_files(args).map(|()| ExitCode::SUCCESS),
         Command::Replay(args) => replay(args).await,
+        Command::Mock(args) => mock(args).await.map(|()| ExitCode::SUCCESS),
     };
     match result {
         // The reader went away (e.g. `| head`): not an error for us.
@@ -218,19 +268,66 @@ async fn test(args: TestArgs) -> Result<ExitCode> {
 }
 
 /// Runs the tests `args` name and writes the reports it asks for.
-async fn run_tests(args: TestArgs) -> Result<runner::Run> {
+async fn run_tests(mut args: TestArgs) -> Result<runner::Run> {
+    // A suite file gives what to run and its options; the command line's
+    // options win.
+    let mut suite_vars = hermetic::vars::Vars::new();
+    if args.files.iter().any(|f| suite::is_suite(f)) {
+        if args.files.len() > 1 {
+            anyhow::bail!("run one suite file at a time, on its own");
+        }
+        let s = suite::Suite::load(&args.files[0])?;
+        if !s.name.is_empty() {
+            writeln!(io::stdout(), "Suite: {}\n", s.name)?;
+        }
+        args.files = s.run;
+        args.env = args.env.or(s.env);
+        args.bail |= s.bail;
+        args.iterations = args
+            .iterations
+            .or((s.iterations > 0).then_some(s.iterations));
+        args.data = args.data.or(s.data);
+        args.cassette = args.cassette.or(s.cassette);
+        args.contract = args.contract.or(s.contract);
+        suite_vars = s.vars;
+    }
     let contract = args
         .contract
         .as_deref()
         .map(contract::Contract::load)
         .transpose()?;
+    let data = args
+        .data
+        .as_deref()
+        .map(suite::load_data)
+        .transpose()?
+        .unwrap_or_default();
+    let cassette = args
+        .cassette
+        .as_deref()
+        .map(|path| hermetic::cassette::Cassette::open(path, args.record))
+        .transpose()?;
+    if let Some(c) = &cassette {
+        let what = match c.mode {
+            hermetic::cassette::Mode::Replay => "Playing responses from",
+            hermetic::cassette::Mode::Record => "Recording responses into",
+        };
+        writeln!(io::stdout(), "{what} {}\n", c.path.display())?;
+    }
+    suite_vars.extend(args.vars);
     let run = runner::run_files_seeing(
         &args.files,
-        args.env.as_deref(),
-        &args.vars.into_iter().collect(),
-        Duration::from_secs(args.timeout),
-        args.dev,
-        contract.as_ref(),
+        runner::RunOptions {
+            env: args.env.as_deref(),
+            vars: suite_vars,
+            timeout: Duration::from_secs(args.timeout),
+            developer: args.dev,
+            contract: contract.as_ref(),
+            bail: args.bail,
+            iterations: args.iterations.unwrap_or(0),
+            data,
+            cassette,
+        },
     )
     .await?;
     let mut out = io::stdout();
@@ -245,6 +342,22 @@ async fn run_tests(args: TestArgs) -> Result<runner::Run> {
         writeln!(out, "JUnit XML: {}", path.display())?;
     }
     Ok(run)
+}
+
+/// `hermetic mock`: serves answers from a cassette or an OpenAPI file.
+async fn mock(args: MockArgs) -> Result<()> {
+    let source = hermetic::mock::Source::load(&args.source)?;
+    let what = match &source {
+        hermetic::mock::Source::Cassette(_) => "recorded responses",
+        hermetic::mock::Source::OpenApi(_) => "operations",
+    };
+    let addr = SocketAddr::new(args.host, args.port);
+    println!(
+        "Mock of {} ({} {what}) on http://{addr} (Ctrl+C stops it)",
+        args.source.display(),
+        source.size()
+    );
+    hermetic::mock::serve(hermetic::mock::Mock::new(source), addr, !args.quiet).await
 }
 
 /// `hermetic import`: makes a Bruno collection from other tools' files.
