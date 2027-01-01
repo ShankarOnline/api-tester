@@ -732,11 +732,31 @@ fn test_failures(out: &script::Output) -> impl Iterator<Item = String> + '_ {
     })
 }
 
+/// A GraphQL server answers 200 even when the query failed, with the
+/// reasons under `errors`: so a `graphql` test fails on them, unless it
+/// checks `errors` itself (a test of a failure).
+fn graphql_errors(case: &TestCase, response: &Response) -> Option<String> {
+    case.graphql.as_ref()?;
+    let checked = |key: &String| key.starts_with("/errors") || key.starts_with("$.errors");
+    if case.expect.json.keys().any(checked) {
+        return None;
+    }
+    let body: Value = serde_json::from_str(&response.body).ok()?;
+    let errors = body.get("errors")?.as_array()?;
+    let first = errors.first()?;
+    let message = first["message"].as_str().unwrap_or("(no message)");
+    Some(match errors.len() {
+        1 => format!("graphql: the response has an error: {message}"),
+        n => format!("graphql: the response has {n} errors; the first: {message}"),
+    })
+}
+
 /// Every check on a response: the `[test.expect]` ones, then Bruno's
 /// assertions.
 fn checks(case: &TestCase, response: &Response) -> Vec<String> {
     let mut failures = check(&case.expect, response);
     failures.extend(case.asserts.iter().filter_map(|a| a.check(response).err()));
+    failures.extend(graphql_errors(case, response));
     failures
 }
 
@@ -1782,6 +1802,52 @@ expect.json = { "/path" = "/users/7" }
                 failed: 0,
                 skipped: 0
             },
+            "{output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn graphql_errors_fail_the_test() {
+        fn respond(path: &str) -> String {
+            match path {
+                "/bad" => r#"{"data":null,"errors":[{"message":"no field x"}]}"#.into(),
+                _ => r#"{"data":{"users":[{"id":1}]}}"#.into(),
+            }
+        }
+        let base = serve(respond).await;
+        let (tally, output) = run(
+            r#"
+            [[test]]
+            name = "works"
+            url = "{{base}}/graphql"
+            graphql = "{ users { id } }"
+            expect.json = { "$.data.users[*].id" = [1] }
+
+            [[test]]
+            name = "errors"
+            url = "{{base}}/bad"
+            graphql = "{ x }"
+
+            [[test]]
+            name = "errors, as expected"
+            url = "{{base}}/bad"
+            graphql = "{ x }"
+            expect.json = { "/errors/0/message" = "no field x" }
+            "#,
+            &base,
+        )
+        .await;
+        assert_eq!(
+            tally,
+            Tally {
+                passed: 2,
+                failed: 1,
+                skipped: 0
+            },
+            "{output}"
+        );
+        assert!(
+            output.contains("graphql: the response has an error: no field x"),
             "{output}"
         );
     }

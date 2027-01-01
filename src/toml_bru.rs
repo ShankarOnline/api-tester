@@ -185,10 +185,11 @@ pub fn read(test: &EditTest) -> BruRequest {
             BodyKind::None => "none",
             BodyKind::Json => "json",
             BodyKind::Text => "text",
+            BodyKind::Graphql => "graphql",
         }
         .into(),
         body: test.body.clone(),
-        graphql_vars: String::new(),
+        graphql_vars: test.graphql_vars.clone(),
         form: Vec::new(),
         auth_mode,
         auth,
@@ -314,7 +315,13 @@ pub fn write(old: &EditTest, new: &BruRequest) -> Result<EditTest> {
         "none" => (BodyKind::None, String::new()),
         "json" => (BodyKind::Json, new.body.clone()),
         "text" | "xml" => (BodyKind::Text, new.body.clone()),
-        other => bail!("a .toml test sends JSON or text bodies, not {other}"),
+        "graphql" => (BodyKind::Graphql, new.body.clone()),
+        other => bail!("a .toml test sends JSON, text or GraphQL bodies, not {other}"),
+    };
+    test.graphql_vars = if new.body_mode == "graphql" {
+        new.graphql_vars.clone()
+    } else {
+        String::new()
     };
 
     test.status.clear();

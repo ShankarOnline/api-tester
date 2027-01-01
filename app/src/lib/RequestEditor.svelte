@@ -152,7 +152,7 @@
   function addRequest() {
     const req = withKey({
       orig: null, name: `request ${doc.tests.length + 1}`, method: "", url: "/", query: [], headers: [],
-      body_kind: "none", body: "", status: "200", expect_headers: [], body_contains: "", expect_json: [], save: [], other: [],
+      body_kind: "none", body: "", graphql_vars: "", status: "200", expect_headers: [], body_contains: "", expect_json: [], save: [], other: [],
     });
     doc.tests.push(req);
     selectedKey = req._key;
@@ -430,15 +430,21 @@
                 <p class="hint">Added to the URL, encoded, when it is sent. <code>{"{{variables}}"}</code> work in values.</p>
               {:else if tab === "body"}
                 <div class="body-kind" role="radiogroup" aria-label="Body">
-                  {#each [["none", "None"], ["json", "JSON"], ["text", "Text"]] as [id, label] (id)}
+                  {#each [["none", "None"], ["json", "JSON"], ["text", "Text"], ["graphql", "GraphQL"]] as [id, label] (id)}
                     <label><input type="radio" bind:group={selected.body_kind} value={id} /> {label}</label>
                   {/each}
                   {#if selected.body_kind === "json"}<button type="button" class="icon" onclick={formatBody}>Format</button>{/if}
                 </div>
                 {#if selected.body_kind !== "none"}
                   <textarea bind:value={selected.body} rows="14" spellcheck="false" aria-label="Body"
-                    placeholder={selected.body_kind === "json" ? '{ "name": "{{name}}" }' : "Raw text, sent as it is"}></textarea>
+                    placeholder={selected.body_kind === "json" ? '{ "name": "{{name}}" }' : selected.body_kind === "graphql" ? "query Users($n: Int) {\n  users(first: $n) { id name }\n}" : "Raw text, sent as it is"}></textarea>
+                  {#if selected.body_kind === "graphql"}
+                    <h4>Variables</h4>
+                    <textarea bind:value={selected.graphql_vars} rows="5" spellcheck="false" aria-label="GraphQL variables" placeholder={'{ "n": 3 }'}></textarea>
+                    <p class="hint">Sent with POST as <code>{'{"query", "variables"}'}</code>. If the response has <code>errors</code> the test fails, unless it checks <code>/errors</code> itself.</p>
+                  {:else}
                   <p class="hint">{selected.body_kind === "json" ? "Sent with Content-Type: application/json. A value that is exactly \"{{name}}\" keeps the variable's type." : "Sent exactly as written; add a Content-Type header if your API needs one."}</p>
+                  {/if}
                 {:else}
                   <p class="hint">No body. Choose JSON or Text to send one.</p>
                 {/if}

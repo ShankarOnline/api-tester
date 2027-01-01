@@ -34,6 +34,8 @@ pub enum BodyKind {
     None,
     Json,
     Text,
+    /// A GraphQL query in `body`, its variables (JSON) in `graphql_vars`.
+    Graphql,
 }
 
 /// One `[[test]]`, as the editor shows it.
@@ -50,6 +52,9 @@ pub struct EditTest {
     pub headers: Vec<Row>,
     pub body_kind: BodyKind,
     pub body: String,
+    /// The variables of a GraphQL body, as JSON text; empty for none.
+    #[serde(default)]
+    pub graphql_vars: String,
     /// Expected status; empty means not checked.
     pub status: String,
     pub expect_headers: Vec<Row>,
@@ -80,7 +85,18 @@ pub struct EditDoc {
 
 /// The keys of a test the editor handles itself.
 const EDITED: &[&str] = &[
-    "name", "method", "url", "query", "headers", "body", "json", "expect", "save", "script",
+    "name",
+    "method",
+    "url",
+    "query",
+    "headers",
+    "body",
+    "json",
+    "graphql",
+    "variables",
+    "expect",
+    "save",
+    "script",
 ];
 
 /// Reads a test file for the editor. It doesn't need to be a valid test
@@ -135,7 +151,14 @@ fn read_test(index: usize, t: &Table) -> EditTest {
             .map(rows)
             .unwrap_or_default()
     };
-    let (body_kind, body) = if let Some(json) = t.get("json").and_then(item_json) {
+    let graphql_vars = t
+        .get("variables")
+        .and_then(item_json)
+        .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
+        .unwrap_or_default();
+    let (body_kind, body) = if t.contains_key("graphql") {
+        (BodyKind::Graphql, text(t, "graphql").trim().to_string())
+    } else if let Some(json) = t.get("json").and_then(item_json) {
         (
             BodyKind::Json,
             serde_json::to_string_pretty(&json).unwrap_or_default(),
@@ -159,6 +182,7 @@ fn read_test(index: usize, t: &Table) -> EditTest {
         headers: table_rows(t, "headers"),
         body_kind,
         body,
+        graphql_vars,
         status: text(expect, "status"),
         expect_headers: table_rows(expect, "headers"),
         body_contains: text(expect, "body_contains"),
@@ -345,13 +369,36 @@ fn write_test(t: &mut Table, test: &EditTest) -> Result<()> {
         BodyKind::None => {
             t.remove("body");
             t.remove("json");
+            t.remove("graphql");
+            t.remove("variables");
         }
         BodyKind::Text => {
             t.remove("json");
+            t.remove("graphql");
+            t.remove("variables");
             set_text(t, "body", &test.body);
+        }
+        BodyKind::Graphql => {
+            t.remove("body");
+            t.remove("json");
+            // Unchanged text stays as it's written in the file.
+            let written = t.get("graphql").and_then(Item::as_str).unwrap_or_default();
+            if written.trim() != test.body.trim() {
+                set_text(t, "graphql", test.body.trim());
+            }
+            if test.graphql_vars.trim().is_empty() {
+                t.remove("variables");
+            } else {
+                let vars: Value = serde_json::from_str(&test.graphql_vars).map_err(|e| {
+                    anyhow::anyhow!("the GraphQL variables are not valid JSON: {e}")
+                })?;
+                set_value(t, "variables", &vars)?;
+            }
         }
         BodyKind::Json => {
             t.remove("body");
+            t.remove("graphql");
+            t.remove("variables");
             let json: Value = serde_json::from_str(&test.body)
                 .map_err(|e| anyhow::anyhow!("the JSON body is not valid JSON: {e}"))?;
             set_value(t, "json", &json)?;
@@ -863,5 +910,41 @@ path = "/hooks/users"
             ..EditDoc::default()
         };
         TestFile::parse(&apply("", &doc).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn graphql_round_trip() {
+        let text = "[[test]]\nname = \"users\"\nurl = \"/api\"\ngraphql = \"\"\"\nquery($n: Int) { users(first: $n) { id } }\n\"\"\"\nvariables = { n = 3 }\n";
+        let doc = read(text).unwrap();
+        let mut test = doc.tests[0].clone();
+        assert_eq!(test.body_kind, BodyKind::Graphql);
+        assert_eq!(test.body, "query($n: Int) { users(first: $n) { id } }");
+        assert_eq!(test.graphql_vars, "{\n  \"n\": 3\n}");
+        // Saved unchanged: the file stays as it was.
+        assert_eq!(apply(text, &doc).unwrap(), text);
+        // The variables change; switching to no body removes both.
+        test.graphql_vars = r#"{"n": 5}"#.into();
+        let saved = apply(
+            text,
+            &EditDoc {
+                tests: vec![test.clone()],
+                ..doc.clone()
+            },
+        )
+        .unwrap();
+        assert!(saved.contains("variables = { n = 5 }"), "{saved}");
+        test.body_kind = BodyKind::None;
+        let saved = apply(
+            text,
+            &EditDoc {
+                tests: vec![test],
+                ..doc
+            },
+        )
+        .unwrap();
+        assert!(
+            !saved.contains("graphql") && !saved.contains("variables"),
+            "{saved}"
+        );
     }
 }

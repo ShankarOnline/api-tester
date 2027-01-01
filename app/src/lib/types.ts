@@ -85,7 +85,7 @@ export interface EditEnv {
   vars: Row[];
 }
 
-export type BodyKind = "none" | "json" | "text";
+export type BodyKind = "none" | "json" | "text" | "graphql";
 
 /** One request (a `[[test]]`) as the editor shows it. */
 export interface EditTest {
@@ -99,6 +99,8 @@ export interface EditTest {
   headers: Row[];
   body_kind: BodyKind;
   body: string;
+  /** The variables of a GraphQL body, as JSON text. */
+  graphql_vars: string;
   /** Expected status; "" means not checked. */
   status: string;
   expect_headers: Row[];

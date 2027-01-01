@@ -172,7 +172,9 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
 
 - [ ] **Git built in, in Rust** (gitoxide): changed files, diff before
       saving, commit and pull from the app
-- [ ] GraphQL, gRPC and WebSocket requests
+- [x] **GraphQL in `.toml` tests**: `graphql` and `variables`, failing on
+      `errors` in the response; edited in the app
+- [ ] WebSocket and gRPC requests
 - [ ] Security: a CycloneDX SBOM with each release, `cargo deny` and
       `cargo audit` in CI, signed Windows builds, checksums for every download
 - [ ] Nix packaging for the desktop app (crane + bun2nix)

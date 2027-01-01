@@ -168,6 +168,12 @@ pub struct TestCase {
     pub body: Option<String>,
     /// Request body as JSON; also sets `Content-Type: application/json`.
     pub json: Option<Value>,
+    /// A GraphQL query or mutation, sent as `{"query", "variables"}` with
+    /// POST (unless `method` says otherwise). A response with `errors`
+    /// fails the test, unless the test checks `errors` itself.
+    pub graphql: Option<String>,
+    /// The variables for `graphql`.
+    pub variables: Option<Value>,
     #[serde(default)]
     pub expect: Expect,
     /// Variable name -> JSON Pointer (or JSONPath) into the response body. Saved only
@@ -491,6 +497,8 @@ impl TestCase {
             headers: BTreeMap::new(),
             body: None,
             json: None,
+            graphql: None,
+            variables: None,
             expect: Expect::default(),
             save: BTreeMap::new(),
             webhook: None,
@@ -525,6 +533,7 @@ impl TestCase {
         let name = match (&self.method, &self.replayed) {
             (Some(method), _) => method.as_str(),
             (None, Some(fixture)) => fixture.method.as_str(),
+            (None, None) if self.graphql.is_some() => "POST",
             (None, None) => "GET",
         };
         Method::from_bytes(name.to_uppercase().as_bytes())
@@ -546,6 +555,18 @@ impl TestCase {
         }
         if self.replay.is_some() && (self.body.is_some() || self.json.is_some()) {
             bail!("`replay` sends the recorded body: leave out `body` and `json`");
+        }
+        if self.graphql.is_some()
+            && (self.body.is_some() || self.json.is_some() || self.replay.is_some())
+        {
+            bail!("`graphql` is the body: leave out `body`, `json` and `replay`");
+        }
+        match &self.variables {
+            Some(_) if self.graphql.is_none() => {
+                bail!("`variables` goes with `graphql`, which isn't set")
+            }
+            Some(v) if !v.is_object() => bail!("`variables` must be a table of name = value"),
+            _ => {}
         }
         for (name, value) in &self.headers {
             HeaderName::try_from(name).with_context(|| format!("bad header name {name:?}"))?;
@@ -581,6 +602,12 @@ impl TestCase {
         }
         if let Some(json) = &mut self.json {
             f(Json(json))?;
+        }
+        if let Some(query) = &mut self.graphql {
+            f(Text(query))?;
+        }
+        if let Some(variables) = &mut self.variables {
+            f(Json(variables))?;
         }
         self.expect.each_template(f)?;
         if let Some(webhook) = &mut self.webhook {
@@ -680,6 +707,15 @@ impl TestCase {
                     format!("the URL {:?} is a path, but base_url is not set", case.url)
                 })?;
             case.url = format!("{}{}", base.trim_end_matches('/'), case.url);
+        }
+        // A GraphQL request is a JSON body of the query and its variables.
+        if let Some(query) = &case.graphql {
+            let mut body = serde_json::Map::new();
+            body.insert("query".into(), Value::from(query.trim()));
+            if let Some(variables) = case.variables.take() {
+                body.insert("variables".into(), variables);
+            }
+            case.json = Some(Value::Object(body));
         }
         Ok(case)
     }
@@ -906,6 +942,41 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("staus"), "{err:#}");
+    }
+
+    #[test]
+    fn graphql_is_a_json_body() {
+        let file = TestFile::parse(
+            r#"
+            [[test]]
+            name = "users"
+            url = "http://x/graphql"
+            graphql = """
+            query Users($n: Int) { users(first: $n) { id } }
+            """
+            variables = { n = "{{count}}" }
+            "#,
+        )
+        .unwrap();
+        let vars = Vars::from([("count".to_string(), Value::from(3))]);
+        let case = file.tests[0].render(&vars).unwrap();
+        assert_eq!(case.method().unwrap(), Method::POST);
+        assert_eq!(
+            case.json,
+            Some(serde_json::json!({
+                "query": "query Users($n: Int) { users(first: $n) { id } }",
+                "variables": { "n": 3 }
+            }))
+        );
+        for (bad, why) in [
+            ("graphql = \"{ a }\"\njson = {}", "leave out"),
+            ("variables = { a = 1 }", "goes with `graphql`"),
+            ("graphql = \"{ a }\"\nvariables = 1", "must be a table"),
+        ] {
+            let text = format!("[[test]]\nname = \"a\"\nurl = \"http://x\"\n{bad}");
+            let err = format!("{:#}", TestFile::parse(&text).unwrap_err());
+            assert!(err.contains(why), "{err}");
+        }
     }
 
     #[test]

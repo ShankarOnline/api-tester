@@ -98,6 +98,8 @@ but not `NAME`, is an error.
 | `headers` | Table of request headers. |
 | `body` | A raw request body (text). |
 | `json` | A request body as JSON; also sets `Content-Type: application/json`. Use `body` or `json`, not both. |
+| `graphql` | A GraphQL query or mutation: sent with POST as `{"query", "variables"}` (see [GraphQL](#graphql)). Use it instead of `body` or `json`. |
+| `variables` | Table of the variables for `graphql`. |
 | `save` | Table of `variable = "/json/pointer"` (or a JSONPath, `"$.items[0].id"`): values taken from the response for later tests. Saved only when the test passes. |
 | `replay` | Send a recorded webhook fixture (see below) instead of `body`/`json`. |
 | `sign` | Sign the request body: `{ scheme = "stripe", secret_env = "STRIPE_SECRET" }`. |
@@ -130,6 +132,34 @@ save = { first_id = "$.items[0].id" }
 A path that names one place (`$.items[0].id`) gives that value; one with
 a wildcard, filter, slice or `..` gives the list of matches, even when
 one matched.
+
+## GraphQL
+
+```toml
+[[test]]
+name = "first three users"
+url = "/graphql"
+graphql = """
+query Users($n: Int) {
+  users(first: $n) { id name }
+}
+"""
+variables = { n = 3 }
+expect.json = { "$.data.users[*].id" = [1, 2, 3] }
+save = { first_user = "/data/users/0/id" }
+```
+
+The method is POST unless you set one. A GraphQL server answers 200 even
+when a query fails, with the reasons under `errors`: so a `graphql` test
+**fails if the response has `errors`**, without you asking. To test a
+failure on purpose, check `errors` yourself and that rule steps aside:
+
+```toml
+expect.json = { "/errors/0/message" = "Not signed in" }
+```
+
+GraphQL requests in Bruno, OpenCollection and `.http` files are sent too;
+there, check `errors` with an assertion.
 
 ## Scripts
 
