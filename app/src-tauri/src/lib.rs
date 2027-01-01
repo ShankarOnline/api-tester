@@ -2,6 +2,8 @@
 //! commands below and listens for "webhook" events. The work itself is done
 //! by the same library the `hermetic` command uses.
 
+mod menu;
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::net::{IpAddr, SocketAddr};
@@ -1275,11 +1277,22 @@ fn new_http(dir: &str, name: &str) -> Result<String, String> {
     Ok(http_file::request_path(&file, count - 1))
 }
 
+/// Opens one of the Help menu's pages in the browser (the About box's
+/// links use it).
+#[tauri::command]
+fn open_help(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    menu::open_link(&app, &id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(Inspector::default())
+        .manage(menu::Zoom::default())
+        .menu(menu::build)
+        .on_menu_event(menu::on_event)
         .invoke_handler(tauri::generate_handler![
             start_catcher,
             stop_catcher,
@@ -1304,7 +1317,8 @@ pub fn run() {
             curl_bru,
             new_bru,
             folder_settings,
-            save_folder_settings
+            save_folder_settings,
+            open_help
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hermetic");

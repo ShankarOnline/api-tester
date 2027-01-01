@@ -52,7 +52,7 @@
     if (!bad) messageTimer = setTimeout(() => (message = null), 3000);
   }
 
-  async function openCollection(path?: string) {
+  export async function openCollection(path?: string) {
     if (!path) {
       const picked = await open({ directory: true, title: "Open a collection (a Bruno collection's folder, or a folder of .http files)" });
       if (!picked) return;
@@ -72,7 +72,7 @@
   }
   /** Makes a collection from a Postman collection or an OpenAPI file, in
    * a new folder, and opens it. */
-  async function importCollection() {
+  export async function importCollection() {
     const file = await open({
       title: "Import a Postman collection or an OpenAPI file",
       filters: [{ name: "Postman or OpenAPI", extensions: ["json", "yaml", "yml"] }],

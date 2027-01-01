@@ -8,6 +8,7 @@
   import ReplayPanel from "./lib/ReplayPanel.svelte";
   import TestsView from "./lib/TestsView.svelte";
   import CollectionView from "./lib/CollectionView.svelte";
+  import About from "./lib/About.svelte";
 
   /** Which screen shows: remembered between runs. */
   type Mode = "webhooks" | "tests" | "collections";
@@ -95,6 +96,27 @@
   // Reopen last run's folder, without switching to it.
   const lastFolder = localStorage.getItem("fixturesDir");
   if (lastFolder) void openFolder(lastFolder, true);
+
+  // The menu bar's items that the page does (see src-tauri/src/menu.rs).
+  let collections: CollectionView;
+  let showAbout = $state(false);
+  $effect(() => {
+    const stopListening = listen<string>("menu", (event) => {
+      const id = event.payload;
+      if (id.startsWith("view:")) mode = id.slice(5) as Mode;
+      else if (id === "file:open-collection") {
+        mode = "collections";
+        void collections.openCollection();
+      } else if (id === "file:import") {
+        mode = "collections";
+        void collections.importCollection();
+      } else if (id === "file:save") {
+        // The editors save on Ctrl+S: press it for them.
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, cancelable: true }));
+      } else if (id === "about") showAbout = true;
+    });
+    return () => void stopListening.then((stop) => stop());
+  });
 
   // Webhooks arrive as events from the Rust side while the catcher runs.
   $effect(() => {
@@ -248,7 +270,8 @@
   </main>
   <!-- Hidden, not removed, so results stay while you look at webhooks. -->
   <TestsView hidden={mode !== "tests"} />
-  <CollectionView hidden={mode !== "collections"} />
+  <CollectionView bind:this={collections} hidden={mode !== "collections"} />
+  {#if showAbout}<About onclose={() => (showAbout = false)} />{/if}
 </div>
 
 <style>
