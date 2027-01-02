@@ -641,6 +641,42 @@ fn a_test_that_posts_to_the_catcher_names_no_port() {
 }
 
 #[test]
+fn grpc_and_websocket_calls_are_drawn() {
+    let grpc = seen(
+        "Say hello",
+        "grpc://127.0.0.1:50051",
+        "POST",
+        "grpc://127.0.0.1:50051/helloworld.Greeter/SayHello",
+        200,
+        r#"{"message":"Hello Ada"}"#,
+    );
+    let ws = seen(
+        "Chat",
+        "ws://127.0.0.1:8080/chat",
+        "GET",
+        "ws://127.0.0.1:8080/chat",
+        101,
+        r#"["hello"]"#,
+    );
+    let d = build(
+        "Both",
+        Some(&run_of(vec![file("both.toml", vec![grpc, ws])])),
+        &[],
+    );
+    let text = plantuml::sequence(&d);
+    assert!(
+        text.contains("p1 -> p2: gRPC /helloworld.Greeter/SayHello"),
+        "{text}"
+    );
+    assert!(text.contains("participant \"127.0.0.1:50051\" as p2"));
+    assert!(text.contains("p1 -> p3: WebSocket /chat"), "{text}");
+    assert!(text.contains("p3 --> p1: 101 Switching Protocols"));
+    // A gRPC message is described by its .proto file, not drawn here.
+    assert!(d.classes.classes.is_empty(), "{:?}", d.classes.classes);
+    assert_eq!(d.components.services.len(), 2);
+}
+
+#[test]
 fn nothing_seen_draws_nothing() {
     let d = build("Empty", None, &[]);
     assert!(d.is_empty());

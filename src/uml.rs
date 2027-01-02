@@ -441,10 +441,15 @@ impl Call {
         } else {
             s.method.to_ascii_uppercase()
         };
-        let (path, tag) = match place {
+        let (mut path, tag) = match place {
             Some(place) => (place.path, place.tag),
             None => ("/".to_string(), None),
         };
+        // A gRPC test's URL is only the server's address; the method
+        // called (`/helloworld.Greeter/SayHello`) is the path that was sent.
+        if let Some(url) = url.as_ref().filter(|_| method == "gRPC") {
+            path = url.path().to_string();
+        }
         // A test that calls the catcher itself (`{{catcher}}/hooks/x`): the
         // catcher's port is picked anew on every run, so it goes by name.
         let to_catcher = s
