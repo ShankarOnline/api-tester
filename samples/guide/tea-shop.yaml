@@ -1,0 +1,107 @@
+# A practice API for the User guide: hermetic mock samples/guide/tea-shop.yaml
+openapi: 3.0.3
+info:
+  title: Tea shop
+  version: 1.0.0
+  description: A small practice API. It runs on your own computer.
+servers:
+  - url: http://127.0.0.1:4010
+paths:
+  /teas:
+    get:
+      summary: List teas
+      operationId: listTeas
+      tags: [Teas]
+      responses:
+        "200":
+          description: The teas in the shop.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Tea" }
+              example:
+                - { id: 1, name: Assam, kind: black, price: 4.5, in_stock: true }
+                - { id: 2, name: Sencha, kind: green, price: 6.0, in_stock: true }
+                - { id: 3, name: Rooibos, kind: herbal, price: 3.75, in_stock: false }
+  /teas/{id}:
+    get:
+      summary: Get one tea
+      operationId: getTea
+      tags: [Teas]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: One tea.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Tea" }
+              example: { id: 1, name: Assam, kind: black, price: 4.5, in_stock: true }
+        "404":
+          description: No such tea.
+          content:
+            application/json:
+              example: { error: no such tea }
+  /orders:
+    post:
+      summary: Place an order
+      operationId: createOrder
+      tags: [Orders]
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tea_id, grams]
+              properties:
+                tea_id: { type: integer }
+                grams: { type: integer }
+            example: { tea_id: 1, grams: 100 }
+      responses:
+        "201":
+          description: The order was made.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+              example: { id: 501, tea_id: 1, grams: 100, status: pending }
+  /orders/{id}:
+    get:
+      summary: Get an order
+      operationId: getOrder
+      tags: [Orders]
+      security:
+        - bearer: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: One order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+              example: { id: 501, tea_id: 1, grams: 100, status: pending }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  schemas:
+    Tea:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        kind: { type: string }
+        price: { type: number }
+        in_stock: { type: boolean }
+    Order:
+      type: object
+      properties:
+        id: { type: integer }
+        tea_id: { type: integer }
+        grams: { type: integer }
+        status: { type: string }

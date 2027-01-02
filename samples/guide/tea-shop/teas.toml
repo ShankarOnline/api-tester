@@ -1,0 +1,15 @@
+[[test]]
+name = "List teas"
+url = "/teas"
+
+[test.expect]
+status = 200
+json = { "/0/name" = "Assam" }
+
+[[test]]
+name = "Get one tea"
+url = "/teas/1"
+
+[test.expect]
+status = 200
+json = { "/name" = "Assam", "/in_stock" = true }

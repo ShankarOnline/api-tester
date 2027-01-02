@@ -1,0 +1,18 @@
+[[test]]
+name = "Place an order"
+method = "POST"
+url = "/orders"
+json = { tea_id = 1, grams = 100 }
+save = { order_id = "/id" }          # {{order_id}} in the next request
+
+[test.expect]
+status = 201
+json = { "/status" = "pending" }
+
+[[test]]
+name = "Get the order"
+url = "/orders/{{order_id}}"
+
+[test.expect]
+status = 200
+json = { "/id" = 501 }

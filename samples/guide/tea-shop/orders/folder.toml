@@ -1,0 +1,3 @@
+# Every request in this folder sends the token.
+[auth]
+bearer = "{{token}}"
