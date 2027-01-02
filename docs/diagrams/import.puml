@@ -1,0 +1,65 @@
+@startuml
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName sans-serif
+skinparam defaultFontSize 13
+skinparam roundCorner 8
+skinparam ArrowColor #4f46e5
+skinparam sequence {
+  LifeLineBorderColor #8b90a0
+  ParticipantBorderColor #4f46e5
+  ParticipantBackgroundColor #eef0ff
+  ActorBorderColor #4f46e5
+  ActorBackgroundColor #eef0ff
+  DatabaseBorderColor #4f46e5
+  DatabaseBackgroundColor #eef0ff
+  GroupBorderColor #8b90a0
+  GroupBackgroundColor #f3f4f8
+  DividerBackgroundColor #f3f4f8
+  DividerBorderColor #8b90a0
+}
+skinparam note {
+  BackgroundColor #fff8e1
+  BorderColor #c9a227
+}
+skinparam component {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+}
+skinparam rectangle {
+  BorderColor #8b90a0
+  BackgroundColor #f8f9fc
+}
+skinparam activity {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+  DiamondBorderColor #4f46e5
+  DiamondBackgroundColor #ffffff
+}
+skinparam file {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam database {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam cloud {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+hide footbox
+title Importing from another tool
+
+actor "You" as you
+participant "Hermetic\n(Import… or hermetic import)" as h
+database "The file you have\n(Postman, Insomnia, Hoppscotch,\nHAR or OpenAPI)" as src
+database "New collection folder\n(.bru files)" as out
+
+you -> h : Pick the file, then where\nto make the collection
+h -> src : Read it
+h -> h : Turn each request into a request file:\nfolders, variables, environments,\nauth and scripts come along
+h -> out : Write the folder
+h --> you : Opens the collection and says how many\nrequests came over, and what could not
+note over src : Left as it is
+@enduml

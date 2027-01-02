@@ -211,4 +211,6 @@
   .doc :global(th) { background: var(--panel); }
   .doc :global(blockquote) { margin: 12px 0; padding: 2px 14px; border-left: 4px solid var(--line); color: var(--muted); }
   .doc :global(li) { margin: 3px 0; }
+  /* Screenshots and diagrams: compiled in, and written into the page. */
+  .doc :global(img) { display: block; max-width: 100%; height: auto; margin: 14px 0; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 </style>

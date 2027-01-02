@@ -1,0 +1,80 @@
+@startuml
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName sans-serif
+skinparam defaultFontSize 13
+skinparam roundCorner 8
+skinparam ArrowColor #4f46e5
+skinparam sequence {
+  LifeLineBorderColor #8b90a0
+  ParticipantBorderColor #4f46e5
+  ParticipantBackgroundColor #eef0ff
+  ActorBorderColor #4f46e5
+  ActorBackgroundColor #eef0ff
+  DatabaseBorderColor #4f46e5
+  DatabaseBackgroundColor #eef0ff
+  GroupBorderColor #8b90a0
+  GroupBackgroundColor #f3f4f8
+  DividerBackgroundColor #f3f4f8
+  DividerBorderColor #8b90a0
+}
+skinparam note {
+  BackgroundColor #fff8e1
+  BorderColor #c9a227
+}
+skinparam component {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+}
+skinparam rectangle {
+  BorderColor #8b90a0
+  BackgroundColor #f8f9fc
+}
+skinparam activity {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+  DiamondBorderColor #4f46e5
+  DiamondBackgroundColor #ffffff
+}
+skinparam file {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam database {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam cloud {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+hide footbox
+title OAuth 2: signing in in the browser (authorization code with PKCE)
+
+actor "You" as you
+participant "Hermetic" as h
+participant "Your browser" as b
+participant "Sign-in server\n(authorization URL,\naccess token URL)" as auth
+participant "The API" as api
+
+you -> h : Send a request that uses OAuth 2
+h -> h : Is there a token that still works?\n(this run, or the token cache)
+alt no token yet
+  h -> h : Listen on the callback URL\n(127.0.0.1); make a random state\nand a PKCE verifier
+  h -> b : Open the authorization URL\n(client ID, callback URL, scope,\nstate, PKCE challenge)
+  b -> auth : The sign-in page
+  you -> b : Sign in and allow access
+  auth --> b : Send the browser back to\nthe callback URL, with a code and the state
+  b -> h : code and state
+  h -> h : Check that the state is the one sent
+  h -> auth : Trade the code (and the PKCE verifier)\nfor a token
+  auth --> h : Access token (and refresh token)
+  h -> h : Keep the token in your cache folder,\nnot in the collection
+else a saved token has run out
+  h -> auth : Refresh token
+  auth --> h : New access token
+end
+h -> api : The request, with\nAuthorization: Bearer <token>
+api --> h : Response
+h --> you : Response and checks
+@enduml

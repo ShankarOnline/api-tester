@@ -3,13 +3,18 @@
 //! The Markdown files of this repository (the README, `docs/`, and the
 //! principles, security, roadmap and third-party pages) are compiled in,
 //! so the desktop app's Help screen and `hermetic manual` show them with
-//! no network, and always for the version that is running.
+//! no network, and always for the version that is running. So are the
+//! pictures they show (screenshots and diagrams, in `docs/images` and
+//! `docs/diagrams`): in HTML each one is written into the page itself, as
+//! a `data:` address, so a page needs no other file.
 //!
 //! [`page`] gives one page as HTML for the app; [`single_file`] gives the
-//! whole handbook as one HTML file to keep, share or print to PDF.
+//! whole handbook as one HTML file to keep, share or print to PDF;
+//! [`text`] gives a page to print in a terminal.
 
 use std::collections::{BTreeSet, HashMap};
 
+use base64::Engine;
 use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
 use serde::Serialize;
 
@@ -36,6 +41,7 @@ macro_rules! page {
 /// The handbook, in reading order.
 const PAGES: &[Source] = &[
     page!("README.md", "Getting started"),
+    page!("docs/user-guide.md", "User guide"),
     page!("docs/test-files.md", "Writing tests"),
     page!("docs/bruno.md", "Bruno collections"),
     page!("docs/http.md", ".http files"),
@@ -56,6 +62,74 @@ const PAGES: &[Source] = &[
     page!("ROADMAP.md", "Roadmap"),
     page!("THIRD_PARTY.md", "Third-party notices"),
 ];
+
+/// A picture a page shows: its path in the repository and its bytes.
+struct Picture {
+    path: &'static str,
+    bytes: &'static [u8],
+}
+
+macro_rules! picture {
+    ($path:literal) => {
+        Picture {
+            path: $path,
+            bytes: include_bytes!(concat!("../", $path)),
+        }
+    };
+}
+
+/// The pictures compiled in. A page names one by its path from the page,
+/// like `![The Tests screen](images/tests-run.png)`; a picture that isn't
+/// listed here is left out of the page, and its words (the alt text) stand
+/// for it. The diagrams are drawn from the `.puml` files beside them, by
+/// `docs/diagrams/render.sh`; the screenshots are of the app itself.
+const PICTURES: &[Picture] = &[
+    picture!("docs/diagrams/overview.svg"),
+    picture!("docs/images/first-launch.png"),
+    picture!("docs/diagrams/send-request.svg"),
+    picture!("docs/images/request-editor-new.png"),
+    picture!("docs/images/first-request.png"),
+    picture!("docs/images/curl-added.png"),
+    picture!("docs/images/checks.png"),
+    picture!("docs/images/check-failed.png"),
+    picture!("docs/images/variables.png"),
+    picture!("docs/images/base-url.png"),
+    picture!("docs/diagrams/variables.svg"),
+    picture!("docs/images/tests-run.png"),
+    picture!("docs/diagrams/run-tests.svg"),
+    picture!("docs/images/collections-empty.png"),
+    picture!("docs/images/collection.png"),
+    picture!("docs/images/collection-run.png"),
+    picture!("docs/images/collection-settings.png"),
+    picture!("docs/images/auth.png"),
+    picture!("docs/diagrams/oauth2.svg"),
+    picture!("docs/diagrams/webhook.svg"),
+    picture!("docs/images/webhooks-waiting.png"),
+    picture!("docs/images/webhook-caught.png"),
+    picture!("docs/images/fixtures.png"),
+    picture!("docs/images/webhook-replay.png"),
+    picture!("docs/diagrams/import.svg"),
+    picture!("docs/images/import-done.png"),
+    picture!("docs/images/curl-paste.png"),
+    picture!("docs/diagrams/cassette.svg"),
+    picture!("docs/diagrams/mock.svg"),
+    picture!("docs/images/help.png"),
+    picture!("docs/images/menu-help.png"),
+];
+
+/// A picture as an address that holds the picture itself
+/// (`data:image/png;base64,...`), so the HTML needs no other file. None
+/// if no such picture is compiled in.
+fn picture_data(path: &str) -> Option<String> {
+    let picture = PICTURES.iter().find(|p| p.path == path)?;
+    let kind = if path.ends_with(".svg") {
+        "image/svg+xml"
+    } else {
+        "image/png"
+    };
+    let data = base64::engine::general_purpose::STANDARD.encode(picture.bytes);
+    Some(format!("data:{kind};base64,{data}"))
+}
 
 /// A page in the list of contents.
 #[derive(Debug, Serialize, PartialEq)]
@@ -144,6 +218,38 @@ pub fn markdown(name: &str) -> Option<&'static str> {
         .map(|p| p.markdown)
 }
 
+/// A page to print in a terminal: its Markdown, with each picture as a
+/// line of words, `[Picture: its alt text]`, since a terminal can't show
+/// it. None if there's no such page.
+pub fn text(name: &str) -> Option<String> {
+    let markdown = markdown(name)?;
+    let mut out = String::with_capacity(markdown.len());
+    let mut at = 0;
+    let mut events = Parser::new_ext(markdown, Options::ENABLE_TABLES).into_offset_iter();
+    while let Some((event, range)) = events.next() {
+        if !matches!(event, Event::Start(Tag::Image { .. })) {
+            continue;
+        }
+        let mut alt = String::new();
+        for (inner, _) in events.by_ref() {
+            match inner {
+                Event::End(TagEnd::Image) => break,
+                Event::Text(t) | Event::Code(t) => alt.push_str(&t),
+                _ => {}
+            }
+        }
+        out.push_str(&markdown[at..range.start]);
+        if alt.trim().is_empty() {
+            out.push_str("[Picture]");
+        } else {
+            out.push_str(&format!("[Picture: {}]", alt.trim()));
+        }
+        at = range.end;
+    }
+    out.push_str(&markdown[at..]);
+    Some(out)
+}
+
 /// How links are written.
 #[derive(Clone, Copy, PartialEq)]
 enum Links {
@@ -173,6 +279,24 @@ fn page_anchor(id: &str) -> String {
     slug(&id.trim_end_matches(".md").replace('/', "-"))
 }
 
+/// A path written in the page `from` (so, from that page's folder) as a
+/// path from the repository's top: `images/a.png` in `docs/guide.md` is
+/// `docs/images/a.png`.
+fn from_top(from: &str, path: &str) -> String {
+    let mut parts: Vec<&str> = from.split('/').collect();
+    parts.pop();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
 /// Where a link in `from` goes: another page of the handbook, a file of
 /// the repository (on GitHub), or the address as written.
 fn link(from: &str, dest: &str, links: Links) -> String {
@@ -191,20 +315,8 @@ fn link(from: &str, dest: &str, links: Links) -> String {
     if dest.contains("://") || dest.starts_with("mailto:") {
         return dest.to_string();
     }
-    // A path from the page's folder, made a path from the repository's top.
     let (path, heading) = dest.split_once('#').unwrap_or((dest, ""));
-    let mut parts: Vec<&str> = from.split('/').collect();
-    parts.pop();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            part => parts.push(part),
-        }
-    }
-    let target = parts.join("/");
+    let target = from_top(from, path);
     if PAGES.iter().any(|p| p.id == target) {
         return anchor_in(&target, heading);
     }
@@ -221,15 +333,11 @@ fn link(from: &str, dest: &str, links: Links) -> String {
     format!("{REPO}/{kind}/main/{target}{heading}")
 }
 
-/// A page's Markdown as HTML, with ids on its headings and its links
-/// pointed the right way. Raw HTML in the Markdown is dropped.
-fn render(source: &Source, links: Links) -> (String, Vec<Heading>) {
+/// A page's Markdown, read: what it is made of, with an id on each
+/// heading (after `prefix`), and the list of its headings.
+fn parse(source: &Source, prefix: &str) -> (Vec<Event<'static>>, Vec<Heading>) {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let mut events: Vec<Event> = Parser::new_ext(source.markdown, options).collect();
-    let prefix = match links {
-        Links::App => String::new(),
-        Links::SingleFile => format!("{}--", page_anchor(source.id)),
-    };
 
     // Each heading's text gives its id; a second "Example" is "example-1".
     let mut headings = Vec::new();
@@ -271,7 +379,20 @@ fn render(source: &Source, links: Links) -> (String, Vec<Heading>) {
         }
         i += 1;
     }
+    (events, headings)
+}
 
+/// A page's Markdown as HTML, with ids on its headings, its links pointed
+/// the right way and its pictures written into it. Raw HTML in the
+/// Markdown is dropped.
+fn render(source: &Source, links: Links) -> (String, Vec<Heading>) {
+    let prefix = match links {
+        Links::App => String::new(),
+        Links::SingleFile => format!("{}--", page_anchor(source.id)),
+    };
+    let (events, headings) = parse(source, &prefix);
+    // Inside a picture that isn't compiled in: its end is dropped too.
+    let mut missing = false;
     let events = events.into_iter().filter_map(|event| match event {
         Event::Start(Tag::Link {
             link_type,
@@ -288,8 +409,29 @@ fn render(source: &Source, links: Links) -> (String, Vec<Heading>) {
         // block of it (the README's logo) goes, and a stray tag is text.
         Event::Html(_) => None,
         Event::InlineHtml(text) => Some(Event::Text(text)),
-        // Pictures aren't compiled in: their alt text stands for them.
-        Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => None,
+        // A picture that is compiled in goes into the page itself; for
+        // any other, its alt text stands for it.
+        Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => match picture_data(&from_top(source.id, &dest_url)) {
+            Some(data) => Some(Event::Start(Tag::Image {
+                link_type,
+                dest_url: CowStr::from(data),
+                title,
+                id,
+            })),
+            None => {
+                missing = true;
+                None
+            }
+        },
+        Event::End(TagEnd::Image) if missing => {
+            missing = false;
+            None
+        }
         other => Some(other),
     });
     let mut out = String::new();
@@ -323,7 +465,7 @@ pub fn search(query: &str, limit: usize) -> Vec<Hit> {
         return hits;
     }
     for source in PAGES {
-        let (_, headings) = render(source, Links::App);
+        let (_, headings) = parse(source, "");
         let mut headings = headings.iter();
         let mut here: Option<&Heading> = None;
         let mut fenced = false;
@@ -434,12 +576,13 @@ pre code {{ background: none; padding: 0; }}
 table {{ border-collapse: collapse; width: 100%; margin: 1em 0; }}
 th, td {{ border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }}
 blockquote {{ margin: 1em 0; padding: 2px 16px; border-left: 4px solid var(--line); color: var(--muted); }}
+img {{ display: block; max-width: 100%; height: auto; margin: 1em auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }}
 .cover {{ border-bottom: 2px solid var(--line); margin-bottom: 24px; }}
 .cover p {{ color: var(--muted); }}
 nav ul {{ padding-left: 20px; }} nav > ol > li {{ margin: 6px 0; font-weight: 600; }} nav li li {{ font-weight: 400; }}
 .page {{ border-top: 2px solid var(--line); margin-top: 48px; }}
 .where {{ color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: .06em; margin: 12px 0 0; }}
-@media print {{ .screen {{ display: none; }} body {{ max-width: none; padding: 0; font-size: 11pt; }} .page {{ break-before: page; border: none; }} a {{ color: inherit; text-decoration: none; }} pre {{ white-space: pre-wrap; }} }}
+@media print {{ .screen {{ display: none; }} body {{ max-width: none; padding: 0; font-size: 11pt; }} .page {{ break-before: page; border: none; }} a {{ color: inherit; text-decoration: none; }} pre {{ white-space: pre-wrap; }} img {{ break-inside: avoid; max-height: 9in; }} }}
 </style>
 </head>
 <body>
@@ -471,8 +614,17 @@ mod tests {
             let page = page(entry.id).unwrap();
             assert!(page.html.contains("<h1"), "{}", entry.id);
             assert!(!page.headings.is_empty(), "{}", entry.id);
-            // Nothing raw gets through, and no link is left relative.
-            assert!(!page.html.contains("<img"), "{}", entry.id);
+            // Nothing raw gets through: a picture is one compiled in,
+            // written into the page. No link is left relative.
+            for src in page.html.split("<img src=\"").skip(1) {
+                assert!(src.starts_with("data:image/"), "{}", entry.id);
+            }
+            assert_eq!(
+                page.html.matches("<img").count(),
+                page.html.matches("<img src=\"data:image/").count(),
+                "{}",
+                entry.id
+            );
             for href in page.html.split("href=\"").skip(1) {
                 let href = href.split('"').next().unwrap();
                 assert!(
@@ -537,6 +689,107 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_inside_the_page() {
+        let source = |id: &'static str, markdown: &'static str| Source {
+            id,
+            title: "Test",
+            markdown,
+        };
+        // A picture's path is from its page; it becomes the picture itself.
+        let page = source(
+            "docs/user-guide.md",
+            "# A\n\n![How a *request* goes](diagrams/send-request.svg)\n",
+        );
+        for links in [Links::App, Links::SingleFile] {
+            let (html, _) = render(&page, links);
+            assert!(
+                html.contains("<img src=\"data:image/svg+xml;base64,"),
+                "{html}"
+            );
+            assert!(html.contains("alt=\"How a request goes\""), "{html}");
+            assert!(!html.contains("diagrams/send-request.svg"), "{html}");
+        }
+        assert!(
+            picture_data("docs/diagrams/send-request.svg")
+                .unwrap()
+                .len()
+                > 1000
+        );
+        // The same words from another folder name no picture: the alt
+        // text stands for it, and nothing points outside the page.
+        for markdown in [
+            "# A\n\n![A missing picture](diagrams/send-request.svg)\n",
+            "# A\n\n![A missing picture](https://example.com/a.png) and more\n",
+        ] {
+            let (html, _) = render(&source("README.md", markdown), Links::App);
+            assert!(!html.contains("<img"), "{html}");
+            assert!(html.contains("A missing picture"), "{html}");
+        }
+        assert_eq!(picture_data("Cargo.toml"), None);
+        assert_eq!(picture_data("docs/user-guide.md"), None);
+    }
+
+    #[test]
+    fn every_picture_is_used_and_every_one_used_is_there() {
+        // What the pages show...
+        let mut used = BTreeSet::new();
+        for source in PAGES {
+            for event in Parser::new_ext(source.markdown, Options::ENABLE_TABLES) {
+                if let Event::Start(Tag::Image { dest_url, .. }) = event {
+                    let path = from_top(source.id, &dest_url);
+                    assert!(
+                        picture_data(&path).is_some(),
+                        "{}: the picture {path} is not in PICTURES",
+                        source.id
+                    );
+                    used.insert(path);
+                }
+            }
+        }
+        // ...is what is compiled in, and what is in the folders.
+        let listed: BTreeSet<String> = PICTURES.iter().map(|p| p.path.to_string()).collect();
+        assert_eq!(used, listed);
+        let mut on_disk = BTreeSet::new();
+        for dir in ["docs/images", "docs/diagrams"] {
+            let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                if name.ends_with(".png") || name.ends_with(".svg") {
+                    on_disk.insert(format!("{dir}/{name}"));
+                }
+            }
+        }
+        assert_eq!(on_disk, listed);
+        // Each diagram has the text it is drawn from beside it.
+        for path in listed.iter().filter(|p| p.ends_with(".svg")) {
+            let text = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(path.replace(".svg", ".puml"));
+            assert!(text.exists(), "{path} has no .puml");
+        }
+        // Small enough to carry in every copy of the program.
+        for picture in PICTURES {
+            assert!(
+                picture.bytes.len() <= 200 * 1024,
+                "{} is {} bytes",
+                picture.path,
+                picture.bytes.len()
+            );
+        }
+    }
+
+    #[test]
+    fn a_terminal_gets_words_for_pictures() {
+        let page = text("user-guide").unwrap();
+        assert!(page.starts_with("# "));
+        assert!(page.contains("[Picture: "), "no pictures in the user guide");
+        assert!(!page.contains("!["), "a picture's Markdown is left");
+        assert!(!page.contains(".png)") && !page.contains(".svg)"));
+        // A page with no pictures is as it was written.
+        assert_eq!(text("auth").as_deref(), markdown("auth"));
+        assert_eq!(text("nope"), None);
+    }
+
+    #[test]
     fn search_finds_lines_and_their_sections() {
         let hits = search("graphql errors", 50);
         assert!(!hits.is_empty());
@@ -584,6 +837,12 @@ mod tests {
         assert!(html.contains("href=\"#docs-test-files--graphql\""));
         assert!(html.contains("id=\"docs-test-files--graphql\""));
         assert!(!html.contains("href=\"doc:"));
+        // Its pictures are inside it too: nothing is fetched.
+        assert!(html.contains("<img src=\"data:image/png;base64,"));
+        assert!(html.contains("<img src=\"data:image/svg+xml;base64,"));
+        for src in html.split(" src=\"").skip(1) {
+            assert!(src.starts_with("data:image/"));
+        }
         let mut ids: Vec<&str> = html
             .split(" id=\"")
             .skip(1)

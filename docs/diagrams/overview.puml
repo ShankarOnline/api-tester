@@ -1,0 +1,86 @@
+@startuml
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName sans-serif
+skinparam defaultFontSize 13
+skinparam roundCorner 8
+skinparam ArrowColor #4f46e5
+skinparam sequence {
+  LifeLineBorderColor #8b90a0
+  ParticipantBorderColor #4f46e5
+  ParticipantBackgroundColor #eef0ff
+  ActorBorderColor #4f46e5
+  ActorBackgroundColor #eef0ff
+  DatabaseBorderColor #4f46e5
+  DatabaseBackgroundColor #eef0ff
+  GroupBorderColor #8b90a0
+  GroupBackgroundColor #f3f4f8
+  DividerBackgroundColor #f3f4f8
+  DividerBorderColor #8b90a0
+}
+skinparam note {
+  BackgroundColor #fff8e1
+  BorderColor #c9a227
+}
+skinparam component {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+}
+skinparam rectangle {
+  BorderColor #8b90a0
+  BackgroundColor #f8f9fc
+}
+skinparam activity {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+  DiamondBorderColor #4f46e5
+  DiamondBackgroundColor #ffffff
+}
+skinparam file {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam database {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam cloud {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+hide footbox
+title Hermetic: the parts
+
+actor "You" as you
+
+rectangle "One program, two ways to use it" {
+  component "Desktop app\n(window with the Webhooks, Tests,\nCollections, Editor and Help screens)" as app
+  component "Command line\n(hermetic send, test, catch,\nreplay, mock, import, manual)" as cli
+  component "Engine (shared Rust library)\nfills in variables, sends requests,\nruns checks, catches webhooks" as engine
+  component "Handbook\n(these pages, inside the program)" as book
+}
+
+rectangle "On your computer" {
+  file "Test files and collections\n.toml, .bru, .yml, .http\n(kept in git, like code)" as tests
+  file "Environments\n[env.NAME], environments/" as envs
+  file "Fixtures\n(saved webhooks, .toml)" as fixtures
+  file "Cassettes\n(recorded responses, .json)" as cassettes
+  file ".env and the system keychain\n(secrets, never in git)" as secrets
+}
+
+cloud "Your API\n(on your machine or a server)" as api
+
+you --> app : click
+you --> cli : type
+app --> engine
+cli --> engine
+app ..> book
+cli ..> book
+engine --> tests : reads and saves
+engine --> envs : reads
+engine --> fixtures : saves and replays
+engine --> cassettes : records and plays
+engine --> secrets : reads
+engine --> api : requests
+api --> engine : responses and webhooks
+@enduml

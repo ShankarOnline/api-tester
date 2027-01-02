@@ -1,0 +1,76 @@
+@startuml
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName sans-serif
+skinparam defaultFontSize 13
+skinparam roundCorner 8
+skinparam ArrowColor #4f46e5
+skinparam sequence {
+  LifeLineBorderColor #8b90a0
+  ParticipantBorderColor #4f46e5
+  ParticipantBackgroundColor #eef0ff
+  ActorBorderColor #4f46e5
+  ActorBackgroundColor #eef0ff
+  DatabaseBorderColor #4f46e5
+  DatabaseBackgroundColor #eef0ff
+  GroupBorderColor #8b90a0
+  GroupBackgroundColor #f3f4f8
+  DividerBackgroundColor #f3f4f8
+  DividerBorderColor #8b90a0
+}
+skinparam note {
+  BackgroundColor #fff8e1
+  BorderColor #c9a227
+}
+skinparam component {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+}
+skinparam rectangle {
+  BorderColor #8b90a0
+  BackgroundColor #f8f9fc
+}
+skinparam activity {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+  DiamondBorderColor #4f46e5
+  DiamondBackgroundColor #ffffff
+}
+skinparam file {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam database {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam cloud {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+hide footbox
+title Running a file of tests
+
+actor "You" as you
+participant "Hermetic" as h
+participant "The API" as api
+
+you -> h : Press Run\n(or: hermetic test FILE)
+loop for each test, top to bottom
+  h -> h : Fill in variables\n(and values saved by earlier tests)
+  alt a value it needs was never saved
+    h --> you : – skipped, with the reason
+  else
+    h -> api : Request
+    api --> h : Response
+    h -> h : Compare the response\nwith the test's checks
+    alt every check passed
+      h -> h : Save values\n(like ""order_id"")
+      h --> you : ✓ passed
+    else a check failed
+      h --> you : ✗ failed: what was expected\nand what came back
+    end
+  end
+end
+h --> you : Totals: passed, failed, skipped
+@enduml

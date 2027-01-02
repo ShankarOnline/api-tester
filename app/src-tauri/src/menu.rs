@@ -19,6 +19,11 @@ const REPO: &str = "https://github.com/ShankarOnline/hermetic";
 pub const HELP: &[(&str, &str, &str)] = &[
     ("help:readme", "Getting started", "/#readme"),
     (
+        "help:user-guide",
+        "User guide",
+        "/blob/main/docs/user-guide.md",
+    ),
+    (
         "help:test-files",
         "Writing tests",
         "/blob/main/docs/test-files.md",
@@ -264,6 +269,7 @@ mod tests {
         // In the app, every Help page comes from the built-in handbook.
         assert_eq!(doc("help:readme"), Some("README.md"));
         assert_eq!(doc("help:auth"), Some("docs/auth.md"));
+        assert_eq!(doc("help:user-guide"), Some("docs/user-guide.md"));
         assert_eq!(doc("help:site"), None);
         for (id, label, _) in HELP {
             let page = hermetic::manual::page(doc(id).unwrap());

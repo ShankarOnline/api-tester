@@ -1,0 +1,71 @@
+@startuml
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName sans-serif
+skinparam defaultFontSize 13
+skinparam roundCorner 8
+skinparam ArrowColor #4f46e5
+skinparam sequence {
+  LifeLineBorderColor #8b90a0
+  ParticipantBorderColor #4f46e5
+  ParticipantBackgroundColor #eef0ff
+  ActorBorderColor #4f46e5
+  ActorBackgroundColor #eef0ff
+  DatabaseBorderColor #4f46e5
+  DatabaseBackgroundColor #eef0ff
+  GroupBorderColor #8b90a0
+  GroupBackgroundColor #f3f4f8
+  DividerBackgroundColor #f3f4f8
+  DividerBorderColor #8b90a0
+}
+skinparam note {
+  BackgroundColor #fff8e1
+  BorderColor #c9a227
+}
+skinparam component {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+}
+skinparam rectangle {
+  BorderColor #8b90a0
+  BackgroundColor #f8f9fc
+}
+skinparam activity {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+  DiamondBorderColor #4f46e5
+  DiamondBackgroundColor #ffffff
+}
+skinparam file {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam database {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam cloud {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+hide footbox
+title The mock server: a stand-in for an API
+
+actor "You" as you
+participant "hermetic mock\n127.0.0.1:4010" as m
+database "Cassette or\nOpenAPI file" as src
+participant "A client\n(Hermetic, a front end,\nanother service)" as client
+
+you -> m : hermetic mock tea-shop.yaml
+m -> src : Read the recorded responses,\nor the documented operations
+m --> you : Listening on http://127.0.0.1:4010
+
+client -> m : GET /teas
+m -> m : Find the recorded request,\nor the documented operation
+alt found
+  m --> client : The recorded response, or the\nexample from the OpenAPI file
+else nothing matches
+  m --> client : 404, saying what is missing
+end
+m --> you : Prints each request: GET /teas -> 200
+@enduml

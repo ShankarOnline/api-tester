@@ -11,6 +11,10 @@ all offline. No account, no cloud, no telemetry.
 It comes as a command-line tool (`hermetic`) and a desktop app for Windows,
 macOS and Linux (including 64-bit Raspberry Pi OS).
 
+**New to API testing?** Start with the [User guide](docs/user-guide.md):
+the basic jobs one at a time, with a screenshot of each screen and a
+diagram of what is going on, from a first request to catching a webhook.
+
 > **Version 1.0.** The file formats and commands are stable: what works
 > with 1.0 keeps working with every 1.x version. See
 > [What stays the same](docs/stability.md). Feedback and issues are welcome.
@@ -73,7 +77,9 @@ bills of materials (`*.cdx.json`): see
   switch screens, and About shows the version.
 - **Help, built in:** the whole handbook (this page and everything in
   `docs/`) is inside the app, for the version you run: F1 or the Help
-  screen, with search, and no network needed. *Save as HTML…* writes it
+  screen, with search, and no network needed. It starts with an
+  illustrated [User guide](docs/user-guide.md), whose screenshots and
+  diagrams are inside the app too. *Save as HTML…* writes it
   as one file to keep, send or print to PDF. On the command line,
   `hermetic manual --out handbook.html` writes the same file. Each release also has it as
   `hermetic-handbook-….html` and `.pdf`.
@@ -213,7 +219,8 @@ internet, for exactly the version you have:
 ```sh
 hermetic manual                      # the list of pages
 hermetic manual auth                 # print a page (add `| less` to scroll)
-hermetic manual --out handbook.html  # every page as one HTML file
+hermetic manual user-guide           # the User guide (pictures as a line of words)
+hermetic manual --out handbook.html  # every page as one HTML file, pictures included
 ```
 
 The desktop app has the same pages on its Help screen (F1). Online or

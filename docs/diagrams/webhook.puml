@@ -1,0 +1,79 @@
+@startuml
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName sans-serif
+skinparam defaultFontSize 13
+skinparam roundCorner 8
+skinparam ArrowColor #4f46e5
+skinparam sequence {
+  LifeLineBorderColor #8b90a0
+  ParticipantBorderColor #4f46e5
+  ParticipantBackgroundColor #eef0ff
+  ActorBorderColor #4f46e5
+  ActorBackgroundColor #eef0ff
+  DatabaseBorderColor #4f46e5
+  DatabaseBackgroundColor #eef0ff
+  GroupBorderColor #8b90a0
+  GroupBackgroundColor #f3f4f8
+  DividerBackgroundColor #f3f4f8
+  DividerBorderColor #8b90a0
+}
+skinparam note {
+  BackgroundColor #fff8e1
+  BorderColor #c9a227
+}
+skinparam component {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+}
+skinparam rectangle {
+  BorderColor #8b90a0
+  BackgroundColor #f8f9fc
+}
+skinparam activity {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+  DiamondBorderColor #4f46e5
+  DiamondBackgroundColor #ffffff
+}
+skinparam file {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam database {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam cloud {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+hide footbox
+title Catching a webhook, then replaying it
+
+actor "You" as you
+participant "Hermetic\nWebhooks screen" as h
+participant "Catcher\n127.0.0.1:7878" as c
+participant "The service that\nsends webhooks" as s
+participant "Your handler\n(the code you are testing)" as app
+database "Fixture file" as f
+
+== Catch ==
+you -> h : Start catching
+h -> c : Listen on the host and port
+s -> c : POST /hooks/payments\n(headers and body)
+c --> s : 200 OK
+c -> h : The webhook, as it arrived
+h --> you : Shown in the list,\nwith its headers and body
+
+== Keep ==
+you -> h : Save as fixture…
+h -> f : Write the method, path,\nheaders and body
+
+== Replay ==
+you -> h : Type your handler's URL,\npress Send
+h -> h : Optional: sign it again\n(Stripe, GitHub or Shopify)
+h -> app : The same webhook again
+app --> h : Response
+h --> you : Status, time and size
+@enduml

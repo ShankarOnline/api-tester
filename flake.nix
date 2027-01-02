@@ -25,14 +25,15 @@
           # The CLI and library only: the desktop app in app/ is a separate
           # Cargo project, so editing it never changes (or rebuilds) these.
           # Cargo's own files, the frozen format files the tests load, and
-          # the Markdown pages compiled in as the handbook.
+          # the Markdown pages compiled in as the handbook, with the
+          # pictures they show (docs/images and docs/diagrams).
           src = pkgs.lib.cleanSourceWith {
             src = pkgs.lib.cleanSource ./.;
             filter =
               path: type:
               !(pkgs.lib.hasPrefix (toString ./app) path)
               && (craneLib.filterCargoSources path type || pkgs.lib.hasInfix "/tests/compat/" path
-                || pkgs.lib.hasSuffix ".md" path);
+                || pkgs.lib.hasSuffix ".md" path || pkgs.lib.hasInfix "/docs/" path);
           };
           common = {
             inherit src;

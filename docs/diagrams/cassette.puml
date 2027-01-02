@@ -1,0 +1,82 @@
+@startuml
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName sans-serif
+skinparam defaultFontSize 13
+skinparam roundCorner 8
+skinparam ArrowColor #4f46e5
+skinparam sequence {
+  LifeLineBorderColor #8b90a0
+  ParticipantBorderColor #4f46e5
+  ParticipantBackgroundColor #eef0ff
+  ActorBorderColor #4f46e5
+  ActorBackgroundColor #eef0ff
+  DatabaseBorderColor #4f46e5
+  DatabaseBackgroundColor #eef0ff
+  GroupBorderColor #8b90a0
+  GroupBackgroundColor #f3f4f8
+  DividerBackgroundColor #f3f4f8
+  DividerBorderColor #8b90a0
+}
+skinparam note {
+  BackgroundColor #fff8e1
+  BorderColor #c9a227
+}
+skinparam component {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+}
+skinparam rectangle {
+  BorderColor #8b90a0
+  BackgroundColor #f8f9fc
+}
+skinparam activity {
+  BorderColor #4f46e5
+  BackgroundColor #eef0ff
+  DiamondBorderColor #4f46e5
+  DiamondBackgroundColor #ffffff
+}
+skinparam file {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam database {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+skinparam cloud {
+  BorderColor #8b90a0
+  BackgroundColor #ffffff
+}
+hide footbox
+title Recording responses once, then running offline (a cassette)
+
+actor "You" as you
+participant "hermetic test\n--cassette api.json" as h
+database "Cassette\napi.json" as c
+participant "The API" as api
+
+== First run: the file does not exist, so record ==
+you -> h : hermetic test api/ --cassette api.json
+loop each test
+  h -> api : Request
+  api --> h : Response
+  h -> h : Run the checks
+  h -> c : Remember the request\nand its response\n(secret headers left out)
+end
+h --> you : Results
+
+== Every run after: play it back ==
+you -> h : hermetic test api/ --cassette api.json
+loop each test
+  h -> c : Look up the request by its\nmethod, path, query and body
+  alt it was recorded
+    c --> h : The recorded response
+    h -> h : Run the checks
+  else it was not recorded
+    h --> you : ✗ failed: not in the cassette,\nrecord again with --record
+  end
+end
+h --> you : Results, with no network used
+note over api : Not called
+@enduml

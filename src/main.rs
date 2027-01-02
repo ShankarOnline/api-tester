@@ -495,7 +495,7 @@ fn manual(args: &ManualArgs) -> Result<()> {
         return Ok(());
     }
     if let Some(name) = &args.page {
-        let text = manual::markdown(name).with_context(|| {
+        let text = manual::text(name).with_context(|| {
             format!("there is no page \"{name}\": `hermetic manual` lists the pages")
         })?;
         out.write_all(text.as_bytes())?;
