@@ -172,6 +172,7 @@
 
 <style>
   .help { flex: 1; min-height: 0; display: flex; }
+  .help.gone { display: none; }
   nav { width: 300px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--panel); }
   .tools { padding: 10px; border-bottom: 1px solid var(--line); }
   .tools input { width: 100%; }
