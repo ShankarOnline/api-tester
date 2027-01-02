@@ -1574,6 +1574,128 @@ fn manual_online(app: tauri::AppHandle, id: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// The diagrams last drawn, kept so that saving them writes what is on
+/// the screen and doesn't run the tests (and send their requests) again.
+#[derive(Default)]
+struct Drawn(Mutex<Option<hermetic::uml::Diagrams>>);
+
+/// The diagrams of an API, for the window to show.
+#[derive(Debug, Serialize)]
+struct ApiDiagrams {
+    /// The collection's name.
+    title: String,
+    /// How the run went, like "4 passed, 1 failed".
+    summary: String,
+    pictures: Vec<Picture>,
+}
+
+/// One diagram: its name, its picture, and the same as Mermaid text.
+#[derive(Debug, Serialize)]
+struct Picture {
+    name: String,
+    svg: String,
+    mermaid: String,
+}
+
+/// Runs the tests of a file or a collection's folder and draws what they
+/// saw (see `hermetic::uml`).
+async fn draw_diagrams(
+    path: &str,
+    env: Option<&str>,
+    developer: bool,
+) -> Result<(hermetic::uml::Diagrams, Tally), String> {
+    let file = TestFile::load_any(Path::new(path)).map_err(|e| one_line(&format!("{e:#}")))?;
+    // An environment picked for another collection means nothing here.
+    let env = env.filter(|_| !file.env.is_empty());
+    let run = runner::run_files_seeing(
+        &[PathBuf::from(path)],
+        runner::RunOptions {
+            env,
+            developer,
+            timeout: TEST_TIMEOUT,
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|e| one_line(&format!("{e:#}")))?;
+    let title = hermetic::openapi::title_for(Path::new(path));
+    let diagrams = hermetic::uml::build(&title, Some(&run), &[]);
+    if diagrams.is_empty() {
+        return Err(
+            "No request got a response, so there is nothing to draw. Is the API running?"
+                .to_string(),
+        );
+    }
+    Ok((diagrams, run.tally))
+}
+
+/// Runs a test file or a collection's folder and hands back diagrams of
+/// the API it calls: a sequence diagram, the data model and an overview.
+#[tauri::command]
+async fn api_diagrams(
+    state: State<'_, Drawn>,
+    path: String,
+    env: Option<String>,
+    developer: Option<bool>,
+) -> Result<ApiDiagrams, String> {
+    let (diagrams, tally) =
+        draw_diagrams(&path, env.as_deref(), developer.unwrap_or(false)).await?;
+    let shown = shown_diagrams(&diagrams, &tally);
+    // Locked only now, after the `await`: a lock must not be held while
+    // the task waits, or another command could wait on it for ever.
+    *state.0.lock().map_err(|e| e.to_string())? = Some(diagrams);
+    Ok(shown)
+}
+
+fn shown_diagrams(diagrams: &hermetic::uml::Diagrams, tally: &Tally) -> ApiDiagrams {
+    use hermetic::uml::{mermaid, svg};
+    let mut summary = format!("{} passed", tally.passed);
+    if tally.failed > 0 {
+        summary.push_str(&format!(", {} failed", tally.failed));
+    }
+    if tally.skipped > 0 {
+        summary.push_str(&format!(", {} skipped", tally.skipped));
+    }
+    let pictures = diagrams
+        .scenes()
+        .iter()
+        .map(|(file, scene)| Picture {
+            name: scene.name.to_string(),
+            svg: svg::render(scene),
+            mermaid: match *file {
+                "sequence" => mermaid::sequence(diagrams),
+                "classes" => mermaid::classes(diagrams),
+                _ => mermaid::components(diagrams),
+            },
+        })
+        .collect();
+    ApiDiagrams {
+        title: diagrams.title.clone(),
+        summary,
+        pictures,
+    }
+}
+
+/// Writes the diagrams last drawn into a folder, in every format, and
+/// says which files.
+#[tauri::command]
+fn save_api_diagrams(state: State<'_, Drawn>, dir: String) -> Result<Vec<String>, String> {
+    let drawn = state.0.lock().map_err(|e| e.to_string())?;
+    let diagrams = drawn.as_ref().ok_or("There are no diagrams to save yet.")?;
+    save_diagrams(diagrams, &dir)
+}
+
+fn save_diagrams(diagrams: &hermetic::uml::Diagrams, dir: &str) -> Result<Vec<String>, String> {
+    let files = diagrams
+        .write(Path::new(dir), &hermetic::uml::Format::ALL)
+        .map_err(|e| one_line(&format!("{e:#}")))?;
+    Ok(files
+        .iter()
+        .filter_map(|f| f.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect())
+}
+
 /// Writes the whole handbook as one HTML file.
 #[tauri::command]
 fn manual_save(path: String) -> Result<(), String> {
@@ -1589,6 +1711,7 @@ pub fn run() {
         .manage(Inspector::default())
         .manage(menu::Zoom::default())
         .manage(menu::Unsaved::default())
+        .manage(Drawn::default())
         .on_window_event(|window, event| {
             // Closing the window with unsaved files: the page asks first.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
@@ -1638,6 +1761,8 @@ pub fn run() {
             manual_open,
             manual_save,
             manual_online,
+            api_diagrams,
+            save_api_diagrams,
             read_text,
             write_text,
             set_unsaved,
@@ -1817,6 +1942,71 @@ mod tests {
 
         let err = read_folder(&dir.join("missing")).unwrap_err();
         assert!(err.starts_with("Can't open"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn draws_and_saves_api_diagrams() {
+        // Hermetic's own webhook catcher stands in for an API: it answers
+        // every request with 200, on this machine.
+        let api = catcher::start("127.0.0.1:0".parse().unwrap(), StatusCode::OK)
+            .await
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("hermetic-diagrams-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("shop.toml");
+        std::fs::write(
+            &file,
+            format!(
+                "[vars]\nbase = \"{}\"\n\n[[test]]\nname = \"Place an order\"\nmethod = \"POST\"\n\
+                 url = \"{{{{base}}}}/orders\"\njson = {{ tea_id = 1, grams = 100 }}\n\
+                 headers = {{ Authorization = \"Bearer tok-very-secret\" }}\n\n\
+                 [[test]]\nname = \"List teas\"\nurl = \"{{{{base}}}}/teas\"\n",
+                api.url().trim_end_matches('/')
+            ),
+        )
+        .unwrap();
+        // An environment the file doesn't have is not a reason to fail.
+        let (diagrams, tally) = draw_diagrams(&file.display().to_string(), Some("staging"), false)
+            .await
+            .unwrap();
+        assert_eq!((tally.passed, tally.failed), (2, 0));
+        let shown = shown_diagrams(&diagrams, &tally);
+        assert_eq!(shown.summary, "2 passed");
+        let names: Vec<&str> = shown.pictures.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Sequence", "Data model", "Overview"]);
+        let sequence = &shown.pictures[0];
+        assert!(sequence.svg.starts_with("<svg "), "{}", sequence.svg);
+        assert!(sequence.svg.contains(">POST /orders (Bearer)</text>"));
+        assert!(sequence.mermaid.starts_with("sequenceDiagram\n"));
+        assert!(shown.pictures[1].mermaid.contains("class OrderRequest {"));
+        for picture in &shown.pictures {
+            assert!(!picture.svg.contains("tok-very-secret"));
+            assert!(!picture.mermaid.contains("tok-very-secret"));
+        }
+        // Saved in every format.
+        let out = dir.join("uml");
+        let files = save_diagrams(&diagrams, &out.display().to_string()).unwrap();
+        assert_eq!(files.len(), 10, "{files:?}");
+        assert!(files.contains(&"api.drawio".to_string()));
+        for name in &files {
+            let text = std::fs::read_to_string(out.join(name)).unwrap();
+            assert!(
+                !text.is_empty() && !text.contains("tok-very-secret"),
+                "{name}"
+            );
+        }
+        // Nothing answering: said in words.
+        std::fs::write(
+            &file,
+            "[[test]]\nname = \"x\"\nurl = \"http://127.0.0.1:9/\"\n",
+        )
+        .unwrap();
+        let err = draw_diagrams(&file.display().to_string(), None, false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("nothing to draw"), "{err}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

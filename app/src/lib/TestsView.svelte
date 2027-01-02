@@ -2,6 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { open, save } from "@tauri-apps/plugin-dialog";
+  import ApiDiagrams from "./ApiDiagrams.svelte";
   import RequestEditor from "./RequestEditor.svelte";
   import type { EditorFile, Outcome, Tally, TestFileInfo, TestResultEvent } from "./types";
 
@@ -34,6 +35,8 @@
   const allEnvs = $derived([...new Set(files.flatMap((f) => f.envs))].sort());
   /** The file open in the editor, if any. */
   let editing = $state<string | null>(null);
+  /** The file whose API diagrams are shown, if any. */
+  let diagrams = $state<string | null>(null);
 
   // The list of files is remembered between runs.
   $effect(() => localStorage.setItem("testFiles", JSON.stringify(files.map((f) => f.path))));
@@ -180,6 +183,7 @@
     <RequestEditor path={editing} bind:env onclose={closeEditor} active={!hidden} />
   </div>
 {/if}
+{#if diagrams}<ApiDiagrams path={diagrams} {env} onclose={() => (diagrams = null)} />{/if}
 <main class={{ gone: hidden || editing !== null }}>
   <section class="list" aria-label="Test files">
     <div class="tools">
@@ -220,6 +224,8 @@
             {#if selected.path.endsWith(".toml")}
             <button type="button" onclick={() => (editing = selected.path)} disabled={selected.running}>Edit</button>
           {/if}
+            <button type="button" onclick={() => (diagrams = selected.path)} disabled={selected.running}
+              title="Run the file and draw diagrams of the API it calls">API diagrams</button>
             <button type="button" class="primary" onclick={() => run(selected.path)} disabled={selected.running}>
               {selected.running ? "Running…" : "Run"}
             </button>

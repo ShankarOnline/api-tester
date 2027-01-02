@@ -46,6 +46,7 @@ pub const HELP: &[(&str, &str, &str)] = &[
         "API docs from tests",
         "/blob/main/docs/api-docs.md",
     ),
+    ("help:uml", "Diagrams of your API", "/blob/main/docs/uml.md"),
     (
         "help:ci",
         "Reports, contracts and CI",

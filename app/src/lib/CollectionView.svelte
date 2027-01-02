@@ -2,6 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
+  import ApiDiagrams from "./ApiDiagrams.svelte";
   import BruEditor from "./BruEditor.svelte";
   import FolderSettings from "./FolderSettings.svelte";
   import GitPanel from "./GitPanel.svelte";
@@ -30,6 +31,8 @@
   let filter = $state("");
   /** The Git panel is open. */
   let git = $state(false);
+  /** The API diagrams window is open. */
+  let diagrams = $state(false);
   /** Developer Mode for this collection, on this machine only: a
    * repository can't turn it on for itself. */
   let developer = $state(false);
@@ -244,6 +247,7 @@
             {#each envNames as e (e)}<option value={e}>{e}</option>{/each}
           </select>
         </label>
+        <button type="button" class="chip" title="Run the collection and draw diagrams of its API" onclick={() => (diagrams = true)}>Diagrams…</button>
       </div>
       <div class="tree" role="tree" aria-label="Requests">
         {@render folder(collection.tree, 0, true)}
@@ -338,6 +342,7 @@
 </div>
 <!-- A pull may have changed the files: the tree is read again on close. -->
 {#if git && collection}<GitPanel path={collection.root} onclose={() => { git = false; void reload(); }} />{/if}
+{#if diagrams && collection}<ApiDiagrams path={collection.root} {env} {developer} onclose={() => (diagrams = false)} />{/if}
 
 {#snippet folder(node: CollectionNode, depth: number, root: boolean)}
   <div class="row folder-row" style:padding-left={`${8 + depth * 14}px`}>
