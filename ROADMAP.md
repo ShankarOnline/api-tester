@@ -224,7 +224,7 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       or TLS; recorded and played back by `--cassette`. See
       [docs/grpc.md](docs/grpc.md).
 
-## v1.2 (not released yet)
+## v1.2, diagrams and an illustrated guide (released)
 
 - [x] **Diagrams of the API, from the tests**: `hermetic uml` runs the
       tests (or plays a cassette) and draws what they saw: a sequence

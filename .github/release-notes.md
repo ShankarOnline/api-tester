@@ -1,6 +1,14 @@
-**Hermetic 1.1**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Free and open source, no account, no telemetry.
+**Hermetic 1.2**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Free and open source, no account, no telemetry.
 
-**New in 1.1: every format equal, and gRPC.**
+**New in 1.2: diagrams of your API, and an illustrated guide.**
+
+- **Diagrams of the API you test.** `hermetic uml tests/` runs your tests and draws what it saw: a sequence diagram (each call in order, with status codes and which saved value feeds a later request), a data model (one class per JSON shape) and an overview of services and endpoints. Recorded webhooks are drawn too. The files are Mermaid, PlantUML, SVG and one `.drawio` file, the same every run, so they diff well in git. In the app: *Diagrams…* on the Collections screen and *API diagrams* on the Tests screen. Keys, tokens and passwords never appear in a diagram. See [docs/uml.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/uml.md).
+- **An illustrated User guide** for a first-time API tester: 22 screenshots and 9 diagrams that walk through a first request, checks, variables, collections, sign-in, webhooks, importing and offline runs, with a practice API that runs on your own computer. It is built in (Help, or `hermetic manual user-guide`), pictures included, and needs no network. See [docs/user-guide.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/user-guide.md).
+- The HTML test report now ends with the sequence diagram of the run.
+- **Fixed:** the Help screen stayed visible under the other screens and took half the window (since 1.0).
+- Files and commands from 1.0 and 1.1 work unchanged.
+
+**Also in 1.1: every format equal, and gRPC.**
 
 - **gRPC.** Call gRPC services from `.toml`, Bruno, OpenCollection and `.http` files: single calls and streams, with a `.proto` file or the server's own description (reflection), over TLS too, and recorded for offline runs. See [docs/grpc.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/grpc.md) for what it does not do yet.
 - **WebSocket and GraphQL in every format**, not only `.toml`, and GraphQL subscriptions.
