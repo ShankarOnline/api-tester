@@ -1,6 +1,15 @@
-**Hermetic 1.0**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Free and open source, no account, no telemetry.
+**Hermetic 1.1**: hermetic API and webhook testing, as a desktop app and a CLI (`hermetic`). Free and open source, no account, no telemetry.
 
-**New in 1.0: stable.**
+**New in 1.1: every format equal, and gRPC.**
+
+- **gRPC.** Call gRPC services from `.toml`, Bruno, OpenCollection and `.http` files: single calls and streams, with a `.proto` file or the server's own description (reflection), over TLS too, and recorded for offline runs. See [docs/grpc.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/grpc.md) for what it does not do yet.
+- **WebSocket and GraphQL in every format**, not only `.toml`, and GraphQL subscriptions.
+- **Digest, OAuth 2 and AWS Signature sign-in** in `.toml` and `.http` files, as in Bruno and YAML files.
+- **One change to know:** a GraphQL request in a Bruno, OpenCollection or `.http` file whose answer contains `errors` now fails, unless one of its checks looks at `errors`. Before, it passed.
+- **Licence:** from this version Hermetic is under the GNU General Public License, version 3 or later, so it and everything built from it stays free. Versions up to 1.0.0 remain under Apache 2.0. See [COPYING.md](https://github.com/ShankarOnline/hermetic/blob/main/COPYING.md).
+- Files written for 1.0 work unchanged. A file that uses the new features can say `hermetic = "1.1"` at the top, so an older Hermetic says clearly that it is too old.
+
+**Also in 1.0: stable.**
 
 - **Your files keep working.** Test files, collections, suites, fixtures, cassettes and the `hermetic` commands are stable: what works with 1.0 works with every 1.x version. The promise, and what it covers, is in [docs/stability.md](https://github.com/ShankarOnline/hermetic/blob/main/docs/stability.md). It is checked on every build against frozen copies of each format.
 - **Help inside the app.** The whole handbook is built in: press F1 or open the Help screen, search it, and follow links between pages, with no network. *Save as HTML…* writes it as one file. On the command line, `hermetic manual` lists the pages, `hermetic manual auth` prints one, and `hermetic manual --out handbook.html` writes them all. It is also attached here as `hermetic-handbook-….html` and `.pdf`.
