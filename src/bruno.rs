@@ -1170,11 +1170,14 @@ mod tests {
                 Value::from("{\"name\": \"Grace\"}")
             ]
         );
+        // The collection's folder is read by its real path (macOS and Windows
+        // both give temporary folders a second name), so compare with that.
+        let root = dir.0.canonicalize().unwrap();
         assert_eq!(
             hello.proto_file.as_deref(),
-            Some(dir.0.join("protos/hello.proto").as_path())
+            Some(root.join("protos").join("hello.proto").as_path())
         );
-        assert_eq!(hello.proto_paths, [dir.0.clone(), dir.0.join("shared")]);
+        assert_eq!(hello.proto_paths, [root.clone(), root.join("shared")]);
         assert!(hello.notes[0].contains("gRPC scripts"), "{:?}", hello.notes);
     }
 
