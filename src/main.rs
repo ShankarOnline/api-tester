@@ -10,7 +10,7 @@ use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
 
 use hermetic::{
-    catcher, contract, fixture, import, openapi, report, runner, signature, suite, vars,
+    catcher, contract, fixture, import, openapi, report, runner, signature, suite, uml, vars,
 };
 
 /// A hermetic API testing tool.
@@ -34,6 +34,13 @@ enum Command {
     /// Run tests and write API docs (OpenAPI 3.1) from what they sent and
     /// got back. Hand edits to the file are kept on the next run.
     Docs(DocsArgs),
+    /// Run tests and draw diagrams of the API from what they sent and got
+    /// back: a sequence diagram of the run, a class diagram of the JSON,
+    /// and an overview of the services and their endpoints. Written as
+    /// Mermaid and PlantUML text, SVG pictures, and a .drawio file to
+    /// open and edit. Recorded webhooks (from `catch --record`) are drawn
+    /// too.
+    Uml(UmlArgs),
     /// Turn a Postman collection or an OpenAPI 3 description into a Bruno
     /// collection (a folder of .bru files) that Hermetic and Bruno open.
     Import(ImportArgs),
@@ -141,6 +148,37 @@ struct DocsArgs {
     /// The API's name (info.title); the collection's folder name if not given.
     #[arg(long)]
     title: Option<String>,
+
+    /// Also draw diagrams of the API into this folder, as `hermetic uml`
+    /// does.
+    #[arg(long, value_name = "DIR")]
+    uml: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct UmlArgs {
+    #[command(flatten)]
+    run: TestArgs,
+
+    /// The folder to write the diagrams into (made if it isn't there).
+    #[arg(short, long, default_value = "uml", value_name = "DIR")]
+    out: PathBuf,
+
+    /// The kinds of file to write: mermaid, plantuml, drawio, svg. Give
+    /// several with commas, or repeat it. All four if left out.
+    #[arg(long, value_name = "FORMAT", value_delimiter = ',', value_parser = parse_format)]
+    format: Vec<uml::Format>,
+
+    /// The API's name, shown in the diagrams; the collection's folder
+    /// name if not given.
+    #[arg(long)]
+    title: Option<String>,
+}
+
+/// Reads a `--format` value.
+fn parse_format(name: &str) -> Result<uml::Format, String> {
+    uml::Format::parse(name)
+        .ok_or_else(|| format!("{name:?} is not one of mermaid, plantuml, drawio, svg"))
 }
 
 #[derive(Args)]
@@ -294,6 +332,7 @@ async fn main() -> Result<ExitCode> {
         Command::Test(args) => test(args).await,
         Command::Catch(args) => catch(args).await.map(|()| ExitCode::SUCCESS),
         Command::Docs(args) => docs(args).await,
+        Command::Uml(args) => draw(args).await,
         Command::Import(args) => import_files(args).map(|()| ExitCode::SUCCESS),
         Command::Replay(args) => replay(args).await,
         Command::Mock(args) => mock(args).await.map(|()| ExitCode::SUCCESS),
@@ -640,11 +679,64 @@ async fn docs(args: DocsArgs) -> Result<ExitCode> {
             .with_context(|| format!("could not write {}", page.display()))?;
         writeln!(out, "Wrote {} (open it in a browser)", page.display())?;
     }
+    if let Some(dir) = &args.uml {
+        let diagrams = uml::build(&title, Some(&done), &[]);
+        let files = diagrams.write(dir, &uml::Format::ALL)?;
+        writeln!(out, "Wrote {} diagrams in {}", files.len(), dir.display())?;
+    }
     if tally.failed > 0 {
         writeln!(
             out,
             "{} tests failed; their responses are in the docs too.",
             tally.failed
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `hermetic uml`: runs the tests, then draws what they saw.
+async fn draw(mut args: UmlArgs) -> Result<ExitCode> {
+    let first = args.run.files[0].clone();
+    // Recorded webhooks among the paths are drawn as they are; the rest
+    // are tests to run.
+    let (tests, fixtures) = uml::split_fixtures(&args.run.files)?;
+    let run = if tests.is_empty() {
+        None
+    } else {
+        args.run.files = tests;
+        Some(run_tests(args.run).await?)
+    };
+    let title = args.title.unwrap_or_else(|| openapi::title_for(&first));
+    // `as_ref()` lends the run (`Option<&Run>`) and leaves it here, to
+    // count its failures below.
+    let diagrams = uml::build(&title, run.as_ref(), &fixtures);
+    if diagrams.is_empty() {
+        anyhow::bail!("no request got a response, so there is nothing to draw");
+    }
+    let formats = if args.format.is_empty() {
+        uml::Format::ALL.to_vec()
+    } else {
+        args.format
+    };
+    let files = diagrams.write(&args.out, &formats)?;
+    let mut out = io::stdout();
+    writeln!(out, "\nWrote {} diagrams of {title}:", files.len())?;
+    for file in &files {
+        writeln!(out, "  {}", file.display())?;
+    }
+    if diagrams.classes.classes.is_empty() {
+        writeln!(
+            out,
+            "No class diagram: no request or response had a JSON object in it."
+        )?;
+    }
+    if let Some(run) = &run
+        && run.tally.failed > 0
+    {
+        writeln!(
+            out,
+            "{} tests failed; their responses are in the diagrams too.",
+            run.tally.failed
         )?;
     }
     Ok(ExitCode::SUCCESS)
@@ -771,6 +863,49 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_uml_options() {
+        let cli = Cli::try_parse_from([
+            "hermetic",
+            "uml",
+            "shop",
+            "fixtures",
+            "--cassette",
+            "shop.json",
+            "--format",
+            "mermaid,SVG",
+            "--format",
+            "drawio",
+            "-o",
+            "docs/uml",
+        ])
+        .unwrap();
+        let Command::Uml(args) = cli.command else {
+            panic!("expected the uml command");
+        };
+        assert_eq!(args.run.files.len(), 2);
+        assert_eq!(args.run.cassette, Some(PathBuf::from("shop.json")));
+        assert_eq!(
+            args.format,
+            [uml::Format::Mermaid, uml::Format::Svg, uml::Format::Drawio]
+        );
+        assert_eq!(args.out, PathBuf::from("docs/uml"));
+        // The folder is `uml` and every format is written, if not said.
+        let cli = Cli::try_parse_from(["hermetic", "uml", "shop"]).unwrap();
+        let Command::Uml(args) = cli.command else {
+            panic!("expected the uml command");
+        };
+        assert_eq!(args.out, PathBuf::from("uml"));
+        assert!(args.format.is_empty());
+        assert!(Cli::try_parse_from(["hermetic", "uml", "shop", "--format", "png"]).is_err());
+        // `hermetic docs --uml DIR` draws them too.
+        let cli = Cli::try_parse_from(["hermetic", "docs", "shop", "--uml", "d"]).unwrap();
+        let Command::Docs(args) = cli.command else {
+            panic!("expected the docs command");
+        };
+        assert_eq!(args.uml, Some(PathBuf::from("d")));
     }
 
     #[test]

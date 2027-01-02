@@ -36,6 +36,9 @@ pub struct Seen {
     pub response_body: String,
     /// A webhook the request caused, if the test waited for one.
     pub webhook: Option<SeenWebhook>,
+    /// What the diagrams (`hermetic uml`) want to know besides: the
+    /// variables the test used and saved, and how it signed in.
+    pub flow: crate::uml::Flow,
 }
 
 /// A webhook that arrived at the catcher.
@@ -65,7 +68,7 @@ const PLAIN_HEADERS: &[&str] = &[
 ];
 
 /// Header and query names that carry an API key.
-const KEY_NAMES: &[&str] = &["x-api-key", "api-key", "apikey", "api_key", "x-api-token"];
+pub(crate) const KEY_NAMES: &[&str] = &["x-api-key", "api-key", "apikey", "api_key", "x-api-token"];
 
 /// Names whose values are secrets: examples show [`REDACTED`] instead.
 const SECRET_WORDS: &[&str] = &[
@@ -121,18 +124,7 @@ pub fn infer(seen: &[Seen], title: &str) -> Value {
     let mut ops: Vec<Op> = Vec::new();
     let mut schemes = Map::new();
     let mut webhooks = Map::new();
-    // Servers that a `{{host}}`-style variable shows; a URL written out in
-    // full is split at one of them.
-    let mut known: Vec<String> = Vec::new();
-    for s in seen.iter().filter(|s| s.template.starts_with("{{")) {
-        if let Ok(url) = Url::parse(&s.url) {
-            let (server, _) = split_path(&s.template, &url, &[]);
-            if !known.contains(&server) {
-                known.push(server);
-            }
-        }
-    }
-    known.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    let known = known_servers(seen);
 
     for s in seen {
         let Ok(url) = Url::parse(&s.url) else {
@@ -253,6 +245,53 @@ pub fn infer(seen: &[Seen], title: &str) -> Value {
         doc["components"] = json!({ "securitySchemes": schemes });
     }
     doc
+}
+
+/// Servers that a `{{host}}`-style variable shows; a URL written out in
+/// full is split at one of them.
+fn known_servers(seen: &[Seen]) -> Vec<String> {
+    let mut known: Vec<String> = Vec::new();
+    for s in seen.iter().filter(|s| s.template.starts_with("{{")) {
+        if let Ok(url) = Url::parse(&s.url) {
+            let (server, _) = split_path(&s.template, &url, &[]);
+            if !known.contains(&server) {
+                known.push(server);
+            }
+        }
+    }
+    known.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    known
+}
+
+/// Where a request went, as the docs name it.
+pub(crate) struct Place {
+    /// The path with its parameters named, like `/users/{user_id}`.
+    pub path: String,
+    /// The folder the test is in, or the first part of the path: the
+    /// operation's tag.
+    pub tag: Option<String>,
+}
+
+/// The [`Place`] of each request, in order (None for a URL that can't
+/// be read): the same paths and tags [`infer`] writes, for the diagrams.
+pub(crate) fn places(seen: &[Seen]) -> Vec<Option<Place>> {
+    let known = known_servers(seen);
+    seen.iter()
+        .map(|s| {
+            let url = Url::parse(&s.url).ok()?;
+            let (_, path) = split_path(&s.template, &url, &known);
+            Some(Place {
+                tag: folder(&s.name).or(path.first),
+                path: path.text,
+            })
+        })
+        .collect()
+}
+
+/// The JSON Schema of one body, the way [`infer`] works it out.
+pub(crate) fn body_schema(body: &str) -> Value {
+    let kind = content_type(&[], body);
+    Shape::of(&parse_body(&kind, body)).to_json()
 }
 
 /// A path as OpenAPI writes it, with the values its parameters had.
@@ -500,13 +539,13 @@ fn webhook_name(path: &str) -> String {
 
 /// A test named `Users / Create user` (in the Users folder) is
 /// `Create user`.
-fn short_name(name: &str) -> &str {
+pub(crate) fn short_name(name: &str) -> &str {
     name.rsplit(" / ").next().unwrap_or(name)
 }
 
 /// The folder a test is in, from its name: `Users / Create user` is in
 /// `Users`. A TOML test's file (`users.toml / List`) counts as its folder.
-fn folder(name: &str) -> Option<String> {
+pub(crate) fn folder(name: &str) -> Option<String> {
     let (folder, _) = name.rsplit_once(" / ")?;
     let folder = folder.trim_end_matches(".toml");
     let folder = folder.rsplit('/').next().unwrap_or(folder);
@@ -1175,6 +1214,7 @@ mod tests {
             response_headers: vec![("content-type".into(), "application/json".into())],
             response_body: body.into(),
             webhook: None,
+            flow: Default::default(),
         }
     }
 

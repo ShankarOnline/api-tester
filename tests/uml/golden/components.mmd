@@ -1,0 +1,34 @@
+flowchart LR
+    hermetic["Hermetic"]
+    catcher["Webhook catcher"]
+    subgraph s0["api.test"]
+        subgraph s0g0["auth"]
+            s0g0e0["POST /login"]
+        end
+        subgraph s0g1["orders"]
+            s0g1e0["POST /orders (Bearer)"]
+            s0g1e1["GET /orders/{order_id} (Bearer)"]
+        end
+    end
+    subgraph s1["hooks.test"]
+        subgraph s1g0["bot"]
+            s1g0e0["GET /••••/getMe"]
+        end
+    end
+    subgraph s2["login.test"]
+        subgraph s2g0["OAuth 2"]
+            s2g0e0["POST /oauth/token"]
+        end
+    end
+    subgraph s3["reports.test:8443"]
+        subgraph s3g0["reports"]
+            s3g0e0["GET /daily (OAuth 2)"]
+        end
+    end
+    s4["ExamplePay-Webhooks"]
+    hermetic --> s0
+    hermetic --> s1
+    hermetic --> s2
+    hermetic --> s3
+    s0 -. "POST /hooks/orders" .-> catcher
+    s4 -. "POST /hooks/payments" .-> catcher

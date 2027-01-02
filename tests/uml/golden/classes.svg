@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1087" height="644" viewBox="0 0 1087 644" role="img" aria-label="Data model" font-family="Helvetica, Arial, sans-serif" font-size="12">
+<defs><marker id="hm-filled" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker><marker id="hm-open" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10" fill="none" stroke="#334155" stroke-width="1.5"/></marker></defs>
+<rect width="1087" height="644" fill="#ffffff"/>
+<line x1="475" y1="128" x2="475" y2="184" stroke="#334155" marker-end="url(#hm-open)"/>
+<text x="475" y="150" text-anchor="middle" fill="#0f172a" stroke="#ffffff" stroke-width="4" paint-order="stroke">customer</text>
+<line x1="590" y1="101" x2="535" y2="221" stroke="#334155" marker-end="url(#hm-open)"/>
+<text x="562" y="155" text-anchor="middle" fill="#0f172a" stroke="#ffffff" stroke-width="4" paint-order="stroke">customer</text>
+<line x1="668" y1="182" x2="668" y2="238" stroke="#334155" marker-end="url(#hm-open)"/>
+<text x="668" y="204" text-anchor="middle" fill="#0f172a" stroke="#ffffff" stroke-width="4" paint-order="stroke">items *</text>
+<line x1="109" y1="458" x2="109" y2="514" stroke="#334155" marker-end="url(#hm-open)"/>
+<text x="109" y="480" text-anchor="middle" fill="#0f172a" stroke="#ffffff" stroke-width="4" paint-order="stroke">items *</text>
+<line x1="334" y1="476" x2="334" y2="532" stroke="#334155" marker-end="url(#hm-open)"/>
+<text x="334" y="498" text-anchor="middle" fill="#0f172a" stroke="#ffffff" stroke-width="4" paint-order="stroke">order</text>
+<line x1="538" y1="476" x2="538" y2="532" stroke="#334155" marker-end="url(#hm-open)"/>
+<text x="538" y="498" text-anchor="middle" fill="#0f172a" stroke="#ffffff" stroke-width="4" paint-order="stroke">data</text>
+<rect x="20" y="20" width="136" height="90" fill="#ffffff" stroke="#334155"/>
+<rect x="20" y="20" width="136" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="88" y="39" text-anchor="middle" font-style="italic" fill="#0f172a">«request»</text>
+<text x="88" y="55" text-anchor="middle" font-weight="bold" fill="#0f172a">LoginRequest</text>
+<text x="28" y="82" fill="#0f172a">username: string</text>
+<text x="28" y="100" fill="#0f172a">password: string</text>
+<rect x="196" y="20" width="164" height="90" fill="#ffffff" stroke="#334155"/>
+<rect x="196" y="20" width="164" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="278" y="39" text-anchor="middle" font-style="italic" fill="#0f172a">«response»</text>
+<text x="278" y="55" text-anchor="middle" font-weight="bold" fill="#0f172a">Login</text>
+<text x="204" y="82" fill="#0f172a">access_token: string</text>
+<text x="204" y="100" fill="#0f172a">expires_in: integer</text>
+<rect x="400" y="20" width="150" height="108" fill="#ffffff" stroke="#334155"/>
+<rect x="400" y="20" width="150" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="475" y="39" text-anchor="middle" font-style="italic" fill="#0f172a">«request»</text>
+<text x="475" y="55" text-anchor="middle" font-weight="bold" fill="#0f172a">OrderRequest</text>
+<text x="408" y="82" fill="#0f172a">tea_id: integer</text>
+<text x="408" y="100" fill="#0f172a">grams: integer</text>
+<text x="408" y="118" fill="#0f172a">customer: Customer</text>
+<rect x="415" y="184" width="120" height="74" fill="#ffffff" stroke="#334155"/>
+<rect x="415" y="184" width="120" height="30" fill="#f1f5f9" stroke="#334155"/>
+<text x="475" y="203" text-anchor="middle" font-weight="bold" fill="#0f172a">Customer</text>
+<text x="423" y="230" fill="#0f172a">name: string</text>
+<text x="423" y="248" fill="#0f172a">email: email</text>
+<rect x="590" y="20" width="157" height="162" fill="#ffffff" stroke="#334155"/>
+<rect x="590" y="20" width="157" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="668" y="39" text-anchor="middle" font-style="italic" fill="#0f172a">«response»</text>
+<text x="668" y="55" text-anchor="middle" font-weight="bold" fill="#0f172a">Order</text>
+<text x="598" y="82" fill="#0f172a">id: integer</text>
+<text x="598" y="100" fill="#0f172a">status: string</text>
+<text x="598" y="118" fill="#0f172a">customer: Customer</text>
+<text x="598" y="136" fill="#0f172a">items: Item[]</text>
+<text x="598" y="154" fill="#0f172a">created?: date-time</text>
+<text x="598" y="172" fill="#0f172a">note?: null</text>
+<rect x="604" y="238" width="129" height="74" fill="#ffffff" stroke="#334155"/>
+<rect x="604" y="238" width="129" height="30" fill="#f1f5f9" stroke="#334155"/>
+<text x="668" y="257" text-anchor="middle" font-weight="bold" fill="#0f172a">Item</text>
+<text x="612" y="284" fill="#0f172a">tea_id: integer</text>
+<text x="612" y="302" fill="#0f172a">grams: integer</text>
+<rect x="787" y="20" width="120" height="90" fill="#ffffff" stroke="#334155"/>
+<rect x="787" y="20" width="120" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="847" y="39" text-anchor="middle" font-style="italic" fill="#0f172a">«error»</text>
+<text x="847" y="55" text-anchor="middle" font-weight="bold" fill="#0f172a">Error</text>
+<text x="795" y="82" fill="#0f172a">error: string</text>
+<text x="795" y="100" fill="#0f172a">code: integer</text>
+<rect x="947" y="20" width="120" height="72" fill="#ffffff" stroke="#334155"/>
+<rect x="947" y="20" width="120" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="1007" y="39" text-anchor="middle" font-style="italic" fill="#0f172a">«response»</text>
+<text x="1007" y="55" text-anchor="middle" font-weight="bold" fill="#0f172a">GetMe</text>
+<text x="955" y="82" fill="#0f172a">ok: boolean</text>
+<rect x="20" y="368" width="178" height="90" fill="#ffffff" stroke="#334155"/>
+<rect x="20" y="368" width="178" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="109" y="387" text-anchor="middle" font-style="italic" fill="#0f172a">«response»</text>
+<text x="109" y="403" text-anchor="middle" font-weight="bold" fill="#0f172a">DailyList</text>
+<text x="28" y="430" fill="#0f172a">items: DailyListItem[]</text>
+<text x="28" y="448" fill="#0f172a">total: integer</text>
+<rect x="45" y="514" width="128" height="74" fill="#ffffff" stroke="#334155"/>
+<rect x="45" y="514" width="128" height="30" fill="#f1f5f9" stroke="#334155"/>
+<text x="109" y="533" text-anchor="middle" font-weight="bold" fill="#0f172a">DailyListItem</text>
+<text x="53" y="560" fill="#0f172a">tea: string</text>
+<text x="53" y="578" fill="#0f172a">sold: integer</text>
+<rect x="238" y="368" width="192" height="108" fill="#ffffff" stroke="#334155"/>
+<rect x="238" y="368" width="192" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="334" y="387" text-anchor="middle" font-style="italic" fill="#0f172a">«webhook»</text>
+<text x="334" y="403" text-anchor="middle" font-weight="bold" fill="#0f172a">OrderWebhook</text>
+<text x="246" y="430" fill="#0f172a">type: string</text>
+<text x="246" y="448" fill="#0f172a">order: OrderWebhookOrder</text>
+<text x="246" y="466" fill="#0f172a">secret: string</text>
+<rect x="254" y="532" width="160" height="56" fill="#ffffff" stroke="#334155"/>
+<rect x="254" y="532" width="160" height="30" fill="#f1f5f9" stroke="#334155"/>
+<text x="334" y="551" text-anchor="middle" font-weight="bold" fill="#0f172a">OrderWebhookOrder</text>
+<text x="262" y="578" fill="#0f172a">id: integer</text>
+<rect x="470" y="368" width="136" height="108" fill="#ffffff" stroke="#334155"/>
+<rect x="470" y="368" width="136" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="538" y="387" text-anchor="middle" font-style="italic" fill="#0f172a">«webhook»</text>
+<text x="538" y="403" text-anchor="middle" font-weight="bold" fill="#0f172a">PaymentWebhook</text>
+<text x="478" y="430" fill="#0f172a">id: string</text>
+<text x="478" y="448" fill="#0f172a">type: string</text>
+<text x="478" y="466" fill="#0f172a">data: Data</text>
+<rect x="470" y="532" width="136" height="92" fill="#ffffff" stroke="#334155"/>
+<rect x="470" y="532" width="136" height="30" fill="#f1f5f9" stroke="#334155"/>
+<text x="538" y="551" text-anchor="middle" font-weight="bold" fill="#0f172a">Data</text>
+<text x="478" y="578" fill="#0f172a">id: string</text>
+<text x="478" y="596" fill="#0f172a">amount: integer</text>
+<text x="478" y="614" fill="#0f172a">currency: string</text>
+</svg>

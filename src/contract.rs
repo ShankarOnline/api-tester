@@ -572,6 +572,7 @@ mod tests {
             )],
             response_body: body.into(),
             webhook: None,
+            flow: Default::default(),
         }
     }
 

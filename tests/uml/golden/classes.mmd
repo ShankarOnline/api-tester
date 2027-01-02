@@ -1,0 +1,78 @@
+classDiagram
+    class LoginRequest {
+        <<request>>
+        username: string
+        password: string
+    }
+    class Login {
+        <<response>>
+        access_token: string
+        expires_in: integer
+    }
+    class OrderRequest {
+        <<request>>
+        tea_id: integer
+        grams: integer
+        customer: Customer
+    }
+    class Customer {
+        name: string
+        email: email
+    }
+    class Order {
+        <<response>>
+        id: integer
+        status: string
+        customer: Customer
+        items: Item[]
+        created?: date-time
+        note?: null
+    }
+    class Item {
+        tea_id: integer
+        grams: integer
+    }
+    class Error {
+        <<error>>
+        error: string
+        code: integer
+    }
+    class GetMe {
+        <<response>>
+        ok: boolean
+    }
+    class DailyList {
+        <<response>>
+        items: DailyListItem[]
+        total: integer
+    }
+    class DailyListItem {
+        tea: string
+        sold: integer
+    }
+    class OrderWebhook {
+        <<webhook>>
+        type: string
+        order: OrderWebhookOrder
+        secret: string
+    }
+    class OrderWebhookOrder {
+        id: integer
+    }
+    class PaymentWebhook {
+        <<webhook>>
+        id: string
+        type: string
+        data: Data
+    }
+    class Data {
+        id: string
+        amount: integer
+        currency: string
+    }
+    OrderRequest --> "1" Customer : customer
+    Order --> "1" Customer : customer
+    Order --> "*" Item : items
+    DailyList --> "*" DailyListItem : items
+    OrderWebhook --> "1" OrderWebhookOrder : order
+    PaymentWebhook --> "1" Data : data

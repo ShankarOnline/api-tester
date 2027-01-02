@@ -1,0 +1,43 @@
+@startuml
+title Tea shop
+actor "You" as p0
+participant "Hermetic" as p1
+participant "api.test" as p2
+participant "Webhook catcher" as p3
+participant "hooks.test" as p4
+participant "login.test" as p5
+participant "reports.test:8443" as p6
+participant "ExamplePay-Webhooks" as p7
+p0 -> p1: run Tea shop
+group auth
+p1 -> p2: POST /login
+p2 --> p1: 200 OK
+note over p1: saves token
+end
+group orders
+p1 -> p2: POST /orders (Bearer)
+p2 --> p1: 201 Created
+p2 -> p3: POST /hooks/orders
+p3 --> p2: 200 OK
+note over p1: saves order_id
+note over p1: uses order_id (saved by Place an order)
+p1 -> p2: GET /orders/{order_id} (Bearer) (×3)
+p2 --> p1: 200 OK
+p1 -> p2: GET /orders/{order_id} (Bearer)
+p2 --> p1: 404 Not Found
+end
+group bot
+p1 -> p4: GET /••••/getMe
+p4 --> p1: 200 OK
+end
+group reports
+p1 -> p5: POST /oauth/token (client_credentials)
+p5 --> p1: access token ••••
+p1 -> p6: GET /daily (OAuth 2) (×2)
+p6 --> p1: 200 OK
+end
+p1 --> p0: 9 passed
+group Recorded webhooks
+p7 -> p3: POST /hooks/payments (×2)
+end
+@enduml

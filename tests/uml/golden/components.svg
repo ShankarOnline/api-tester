@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="631" height="718" viewBox="0 0 631 718" role="img" aria-label="Overview" font-family="Helvetica, Arial, sans-serif" font-size="12">
+<defs><marker id="hm-filled" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker><marker id="hm-open" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10" fill="none" stroke="#334155" stroke-width="1.5"/></marker></defs>
+<rect width="631" height="718" fill="#ffffff"/>
+<rect x="330" y="20" width="281" height="218" fill="#f8fafc" stroke="#94a3b8"/>
+<text x="338" y="37" font-weight="bold" fill="#0f172a">api.test</text>
+<rect x="342" y="50" width="257" height="66" fill="#ffffff" stroke="#94a3b8"/>
+<text x="350" y="67" font-weight="bold" fill="#0f172a">auth</text>
+<rect x="342" y="126" width="257" height="100" fill="#ffffff" stroke="#94a3b8"/>
+<text x="350" y="143" font-weight="bold" fill="#0f172a">orders</text>
+<rect x="330" y="262" width="169" height="108" fill="#f8fafc" stroke="#94a3b8"/>
+<text x="338" y="279" font-weight="bold" fill="#0f172a">hooks.test</text>
+<rect x="342" y="292" width="145" height="66" fill="#ffffff" stroke="#94a3b8"/>
+<text x="350" y="309" font-weight="bold" fill="#0f172a">bot</text>
+<rect x="330" y="394" width="183" height="108" fill="#f8fafc" stroke="#94a3b8"/>
+<text x="338" y="411" font-weight="bold" fill="#0f172a">login.test</text>
+<rect x="342" y="424" width="159" height="66" fill="#ffffff" stroke="#94a3b8"/>
+<text x="350" y="441" font-weight="bold" fill="#0f172a">OAuth 2</text>
+<rect x="330" y="526" width="204" height="108" fill="#f8fafc" stroke="#94a3b8"/>
+<text x="338" y="543" font-weight="bold" fill="#0f172a">reports.test:8443</text>
+<rect x="342" y="556" width="180" height="66" fill="#ffffff" stroke="#94a3b8"/>
+<text x="350" y="573" font-weight="bold" fill="#0f172a">reports</text>
+<line x1="150" y1="40" x2="330" y2="40" stroke="#334155" marker-end="url(#hm-filled)"/>
+<line x1="330" y1="120" x2="150" y2="120" stroke="#334155" stroke-dasharray="5 4" marker-end="url(#hm-open)"/>
+<text x="240" y="114" text-anchor="middle" fill="#0f172a" stroke="#ffffff" stroke-width="4" paint-order="stroke">POST /hooks/orders</text>
+<line x1="150" y1="40" x2="330" y2="278" stroke="#334155" marker-end="url(#hm-filled)"/>
+<line x1="150" y1="40" x2="330" y2="410" stroke="#334155" marker-end="url(#hm-filled)"/>
+<line x1="150" y1="40" x2="330" y2="542" stroke="#334155" marker-end="url(#hm-filled)"/>
+<line x1="330" y1="674" x2="150" y2="120" stroke="#334155" stroke-dasharray="5 4" marker-end="url(#hm-open)"/>
+<text x="240" y="391" text-anchor="middle" fill="#0f172a" stroke="#ffffff" stroke-width="4" paint-order="stroke">POST /hooks/payments</text>
+<rect x="20" y="20" width="130" height="40" rx="4" fill="#f1f5f9" stroke="#334155"/>
+<text x="85" y="44" text-anchor="middle" fill="#0f172a">Hermetic</text>
+<rect x="20" y="100" width="130" height="40" rx="4" fill="#f1f5f9" stroke="#334155"/>
+<text x="85" y="124" text-anchor="middle" fill="#0f172a">Webhook catcher</text>
+<rect x="352" y="78" width="237" height="28" rx="4" fill="#f1f5f9" stroke="#334155"/>
+<text x="470" y="96" text-anchor="middle" fill="#0f172a">POST /login</text>
+<rect x="352" y="154" width="237" height="28" rx="4" fill="#f1f5f9" stroke="#334155"/>
+<text x="470" y="172" text-anchor="middle" fill="#0f172a">POST /orders (Bearer)</text>
+<rect x="352" y="188" width="237" height="28" rx="4" fill="#f1f5f9" stroke="#334155"/>
+<text x="470" y="206" text-anchor="middle" fill="#0f172a">GET /orders/{order_id} (Bearer)</text>
+<rect x="352" y="320" width="125" height="28" rx="4" fill="#f1f5f9" stroke="#334155"/>
+<text x="414" y="338" text-anchor="middle" fill="#0f172a">GET /••••/getMe</text>
+<rect x="352" y="452" width="139" height="28" rx="4" fill="#f1f5f9" stroke="#334155"/>
+<text x="421" y="470" text-anchor="middle" fill="#0f172a">POST /oauth/token</text>
+<rect x="352" y="584" width="160" height="28" rx="4" fill="#f1f5f9" stroke="#334155"/>
+<text x="432" y="602" text-anchor="middle" fill="#0f172a">GET /daily (OAuth 2)</text>
+<rect x="330" y="658" width="157" height="40" rx="4" fill="#f1f5f9" stroke="#334155"/>
+<text x="408" y="682" text-anchor="middle" fill="#0f172a">ExamplePay-Webhooks</text>
+</svg>

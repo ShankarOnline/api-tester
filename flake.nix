@@ -33,6 +33,7 @@
               path: type:
               !(pkgs.lib.hasPrefix (toString ./app) path)
               && (craneLib.filterCargoSources path type || pkgs.lib.hasInfix "/tests/compat/" path
+                || pkgs.lib.hasInfix "/tests/uml/" path
                 || pkgs.lib.hasSuffix ".md" path || pkgs.lib.hasInfix "/docs/" path);
           };
           common = {

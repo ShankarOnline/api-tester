@@ -12,7 +12,7 @@ use crate::runner::{Outcome, Run, TestResult};
 const BODY_LIMIT: usize = 20_000;
 
 /// Headers whose values a report never shows.
-const SECRET_HEADERS: &[&str] = &[
+pub(crate) const SECRET_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
     "cookie",
@@ -139,6 +139,17 @@ pub fn html(run: &Run) -> String {
         }
         body.push_str("</section>");
     }
+    // A picture of the run: who was called, in order. It is drawn by
+    // Hermetic itself (see `uml`), so the page still needs nothing else,
+    // and it shows no more than the rest of the page does.
+    if let Some(svg) = crate::uml::build("the tests", Some(run), &[]).sequence_svg() {
+        let _ = write!(
+            body,
+            "<section><h2><span>Sequence diagram</span></h2><details><summary>\
+             <span class=\"name\">Who was called, in order</span></summary>\
+             <div class=\"diagram\">{svg}</div></details></section>"
+        );
+    }
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -175,6 +186,8 @@ summary .ms {{ color: var(--muted); font-size: 13px; white-space: nowrap; }}
 .detail h3 {{ font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 12px 0 4px; }}
 ul.failures {{ margin: 0; padding-left: 18px; color: var(--bad); font-family: var(--mono); font-size: 13px; }}
 pre {{ margin: 0; padding: 10px 12px; background: var(--tint); border-radius: 8px; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; }}
+.diagram {{ padding: 8px 4px 14px; overflow: auto; }}
+.diagram svg {{ max-width: 100%; height: auto; border-radius: 8px; }}
 footer {{ margin-top: 40px; color: var(--muted); font-size: 13px; }}
 </style>
 </head>
@@ -378,6 +391,7 @@ mod tests {
             response_headers: vec![("set-cookie".into(), "sid=abc".into())],
             response_body: r#"{"echo":"Bearer s3cret","password":"hunter2"}"#.into(),
             webhook: None,
+            flow: Default::default(),
         };
         Run {
             tally: Tally {
@@ -438,6 +452,10 @@ mod tests {
         assert!(!page.contains("s3cret"));
         assert!(!page.contains("sid=abc"));
         assert!(!page.contains("hunter2"));
+        // The run as a sequence diagram, drawn into the page itself.
+        assert!(page.contains("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(page.contains(">POST /users (Bearer)</text>"));
+        assert!(page.contains(">500 Internal Server Error</text>"));
     }
 
     #[test]

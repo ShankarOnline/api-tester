@@ -36,6 +36,7 @@ pub mod suite;
 pub mod testfile;
 pub mod toml_bru;
 pub mod toml_collection;
+pub mod uml;
 pub mod vars;
 pub mod websocket;
 pub mod yaml_out;

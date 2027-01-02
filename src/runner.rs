@@ -534,11 +534,49 @@ async fn run_case(
         response_headers: header_pairs(&response.headers),
         response_body: response.body.clone(),
         webhook: seen_webhook,
+        flow: crate::uml::Flow::default(),
     });
     post_response(&case, &sent, &response, ms, &mut vars, &mut ran);
     match save(&rendered, &response) {
         Ok(saved) => ran.saved = saved,
         Err(failure) => ran.failures.push(failure),
+    }
+    // For the diagrams (`hermetic uml`): the names of the variables this
+    // test used and saved (never their values), and how it signed in.
+    // `as_mut()` turns `&mut Option<Seen>` into `Option<&mut Seen>`, so
+    // the Seen is changed where it is, not moved out.
+    if let Some(seen) = ran.seen.as_mut() {
+        use crate::auth::Auth;
+        // Variables a script set are kept even when a check failed;
+        // `save` only counts when the test passed (see run_file_inner).
+        let mut saves: Vec<String> = ran.script_vars.keys().cloned().collect();
+        if ran.failures.is_empty() {
+            saves.extend(ran.saved.keys().cloned());
+        }
+        // The variables come from hash maps, which have no order.
+        saves.sort();
+        saves.dedup();
+        seen.flow = crate::uml::Flow {
+            uses: case.variables_used().into_iter().collect(),
+            saves,
+            auth: match &rendered.auth {
+                Some(Auth::Digest { .. }) => Some("Digest".to_string()),
+                Some(Auth::OAuth2(_)) => Some("OAuth 2".to_string()),
+                Some(Auth::AwsV4(_)) => Some("AWS Signature".to_string()),
+                None => None,
+            },
+            token: match &rendered.auth {
+                Some(Auth::OAuth2(o)) => Some(crate::uml::TokenFetch {
+                    url: o.access_token_url.clone(),
+                    grant: if o.grant_type.is_empty() {
+                        "client_credentials".to_string()
+                    } else {
+                        o.grant_type.clone()
+                    },
+                }),
+                _ => None,
+            },
+        };
     }
     ran
 }
@@ -2659,6 +2697,74 @@ url = "{{base}}/after"
             failures[0].contains("isn't in the cassette"),
             "{failures:?}"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_run_notes_what_the_diagrams_need() {
+        use crate::uml;
+        let app = fake_app().await;
+        let file = pay_file(
+            "payment.succeeded",
+            r#"path = "/hooks/payments"
+            within = 5"#,
+        );
+        let dir = temp_files("uml", &[("pay.toml", file)]);
+        let files = [dir.join("pay.toml")];
+        let tape = dir.join("tapes/pay.json");
+        let run_with = |record: bool| {
+            let cassette = crate::cassette::Cassette::open(&tape, record).unwrap();
+            let (files, app) = (files.clone(), app.clone());
+            async move {
+                run_files_seeing(
+                    &files,
+                    RunOptions {
+                        vars: Vars::from([("base".to_string(), Value::from(app))]),
+                        cassette: Some(cassette),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let run = run_with(true).await;
+        assert_eq!((run.tally.passed, run.tally.failed), (2, 0));
+        // The names of the variables a test saved and used, not their values.
+        let seen = run.seen();
+        assert_eq!(seen[0].flow.saves, ["payment"]);
+        assert!(seen[0].flow.uses.contains(&"catcher".to_string()));
+        assert!(seen[1].flow.saves.is_empty());
+        assert!(seen[1].flow.uses.contains(&"payment".to_string()));
+        assert_eq!(seen[0].flow.auth, None);
+
+        let text = |run: &Run| {
+            let d = uml::build("Pay", Some(run), &[]);
+            format!(
+                "{}{}{}",
+                uml::mermaid::sequence(&d),
+                uml::mermaid::classes(&d),
+                uml::plantuml::components(&d)
+            )
+        };
+        let drawn = text(&run);
+        for line in [
+            "p1->>p2: POST /pay",
+            "p2-->>p1: 201 Created",
+            // The app calling back, then the saved value going on.
+            "p2->>p3: POST /hooks/payments",
+            "Note over p1: saves payment",
+            "Note over p1: uses payment (saved by pay)",
+            "p1->>p2: GET /pay/{payment}",
+            "    class PaymentWebhook {",
+            "s0 ..> catcher : POST /hooks/payments",
+        ] {
+            assert!(drawn.contains(line), "no {line:?} in\n{drawn}");
+        }
+        // Played from the cassette, with nothing sent: the same diagrams.
+        let played = run_with(false).await;
+        assert_eq!((played.tally.passed, played.tally.failed), (2, 0));
+        assert_eq!(text(&played), drawn);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

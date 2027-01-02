@@ -1,0 +1,46 @@
+sequenceDiagram
+    actor p0 as You
+    participant p1 as Hermetic
+    participant p2 as api.test
+    participant p3 as Webhook catcher
+    participant p4 as hooks.test
+    participant p5 as login.test
+    participant p6 as reports.test:8443
+    participant p7 as ExamplePay-Webhooks
+    p0->>p1: run Tea shop
+    rect rgb(241, 245, 249)
+    Note over p1,p2: auth
+    p1->>p2: POST /login
+    p2-->>p1: 200 OK
+    Note over p1: saves token
+    end
+    rect rgb(241, 245, 249)
+    Note over p1,p3: orders
+    p1->>p2: POST /orders (Bearer)
+    p2-->>p1: 201 Created
+    p2->>p3: POST /hooks/orders
+    p3-->>p2: 200 OK
+    Note over p1: saves order_id
+    Note over p1: uses order_id (saved by Place an order)
+    p1->>p2: GET /orders/{order_id} (Bearer) (×3)
+    p2-->>p1: 200 OK
+    p1->>p2: GET /orders/{order_id} (Bearer)
+    p2-->>p1: 404 Not Found
+    end
+    rect rgb(241, 245, 249)
+    Note over p1,p4: bot
+    p1->>p4: GET /••••/getMe
+    p4-->>p1: 200 OK
+    end
+    rect rgb(241, 245, 249)
+    Note over p1,p6: reports
+    p1->>p5: POST /oauth/token (client_credentials)
+    p5-->>p1: access token ••••
+    p1->>p6: GET /daily (OAuth 2) (×2)
+    p6-->>p1: 200 OK
+    end
+    p1-->>p0: 9 passed
+    rect rgb(241, 245, 249)
+    Note over p3,p7: Recorded webhooks
+    p7->>p3: POST /hooks/payments (×2)
+    end

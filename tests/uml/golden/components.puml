@@ -1,0 +1,37 @@
+@startuml
+title Tea shop
+left to right direction
+component "Hermetic" as hermetic
+component "Webhook catcher" as catcher
+package "api.test" as s0 {
+  frame "auth" as s0g0 {
+    component "POST /login" as s0g0e0
+  }
+  frame "orders" as s0g1 {
+    component "POST /orders (Bearer)" as s0g1e0
+    component "GET /orders/{order_id} (Bearer)" as s0g1e1
+  }
+}
+package "hooks.test" as s1 {
+  frame "bot" as s1g0 {
+    component "GET /••••/getMe" as s1g0e0
+  }
+}
+package "login.test" as s2 {
+  frame "OAuth 2" as s2g0 {
+    component "POST /oauth/token" as s2g0e0
+  }
+}
+package "reports.test:8443" as s3 {
+  frame "reports" as s3g0 {
+    component "GET /daily (OAuth 2)" as s3g0e0
+  }
+}
+component "ExamplePay-Webhooks" as s4
+hermetic --> s0
+hermetic --> s1
+hermetic --> s2
+hermetic --> s3
+s0 ..> catcher : POST /hooks/orders
+s4 ..> catcher : POST /hooks/payments
+@enduml
