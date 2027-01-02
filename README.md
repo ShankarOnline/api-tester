@@ -15,8 +15,8 @@ macOS and Linux (including 64-bit Raspberry Pi OS).
 the basic jobs one at a time, with a screenshot of each screen and a
 diagram of what is going on, from a first request to catching a webhook.
 
-> **Version 1.0.** The file formats and commands are stable: what works
-> with 1.0 keeps working with every 1.x version. See
+> **Stable since version 1.0.** The file formats and commands are stable:
+> what works with 1.0 keeps working with every 1.x version. See
 > [What stays the same](docs/stability.md). Feedback and issues are welcome.
 
 ## Download
@@ -203,6 +203,14 @@ writes an OpenAPI 3.1 file from what they sent and got back (paths and
 parameters, JSON schemas merged across responses, status codes, auth,
 webhooks), plus an HTML page to publish. Hand edits to the file are kept
 on the next run. See [docs/api-docs.md](docs/api-docs.md).
+
+**Diagrams of your API**: `hermetic uml` runs your tests and draws what
+they saw: a sequence diagram of the run (requests, answers, webhooks
+coming back, and values saved from one response and used in a later
+request), a class diagram of the JSON, and an overview of the services and
+their endpoints. It writes Mermaid and PlantUML text, SVG pictures, and a
+`.drawio` file to open and edit; secrets are never shown. The app has it
+as **API diagrams**. See [docs/uml.md](docs/uml.md).
 
 **Hermetic's own `.toml` test files** make a collection too: put a
 `hermetic.toml` at the top of a folder (and `folder.toml` in subfolders) for

@@ -53,6 +53,7 @@ const PAGES: &[Source] = &[
     page!("docs/suites.md", "Suites, recordings and mocks"),
     page!("docs/ci.md", "Reports, contracts and CI"),
     page!("docs/api-docs.md", "API docs from tests"),
+    page!("docs/uml.md", "Diagrams of your API"),
     page!("docs/git.md", "Git in the app"),
     page!("docs/stability.md", "What stays the same"),
     page!("SECURITY.md", "Security and checking a download"),
@@ -82,7 +83,9 @@ macro_rules! picture {
 /// like `![The Tests screen](images/tests-run.png)`; a picture that isn't
 /// listed here is left out of the page, and its words (the alt text) stand
 /// for it. The diagrams are drawn from the `.puml` files beside them, by
-/// `docs/diagrams/render.sh`; the screenshots are of the app itself.
+/// `docs/diagrams/render.sh`; the screenshots are of the app itself. The
+/// three `uml-` diagrams are drawn by Hermetic, with `hermetic uml` (see
+/// `docs/uml.md`), which writes the `.puml` beside each as well.
 const PICTURES: &[Picture] = &[
     picture!("docs/diagrams/overview.svg"),
     picture!("docs/images/first-launch.png"),
@@ -113,6 +116,9 @@ const PICTURES: &[Picture] = &[
     picture!("docs/images/curl-paste.png"),
     picture!("docs/diagrams/cassette.svg"),
     picture!("docs/diagrams/mock.svg"),
+    picture!("docs/diagrams/uml-sequence.svg"),
+    picture!("docs/diagrams/uml-classes.svg"),
+    picture!("docs/diagrams/uml-components.svg"),
     picture!("docs/images/help.png"),
     picture!("docs/images/menu-help.png"),
 ];

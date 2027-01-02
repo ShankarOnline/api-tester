@@ -24,7 +24,11 @@ take those values out wherever else they appear, such as in a response
 that echoes the request. JSON fields named like `password`, `token` or
 `secret` show as `<redacted>`. Bodies over 20 KB are cut short.
 
-`hermetic docs` takes the same options.
+The report ends with a sequence diagram of the run: who was called, in
+order, with each status. It is drawn into the page itself. See
+[Diagrams of your API](uml.md).
+
+`hermetic docs` and `hermetic uml` take the same options.
 
 ## Contracts
 

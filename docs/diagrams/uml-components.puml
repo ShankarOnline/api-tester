@@ -1,0 +1,16 @@
+@startuml
+title Tea shop
+left to right direction
+component "Hermetic" as hermetic
+package "127.0.0.1:4010" as s0 {
+  frame "teas" as s0g0 {
+    component "GET /teas" as s0g0e0
+    component "GET /teas/{tea_id}" as s0g0e1
+  }
+  frame "orders" as s0g1 {
+    component "POST /orders (Bearer)" as s0g1e0
+    component "GET /orders/{order_id} (Bearer)" as s0g1e1
+  }
+}
+hermetic --> s0
+@enduml

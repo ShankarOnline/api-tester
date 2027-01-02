@@ -224,6 +224,21 @@ Rust package by package. See [Licensing the Bruno port](#licensing-the-bruno-por
       or TLS; recorded and played back by `--cassette`. See
       [docs/grpc.md](docs/grpc.md).
 
+## v1.2 (not released yet)
+
+- [x] **Diagrams of the API, from the tests**: `hermetic uml` runs the
+      tests (or plays a cassette) and draws what they saw: a sequence
+      diagram of the run, with webhooks coming back, the OAuth 2 token
+      fetch, and values saved from one response and used in a later
+      request; a class diagram of the JSON in requests, responses and
+      webhooks; and an overview of the services, their endpoints and
+      which need auth. Written as Mermaid and PlantUML text, as SVG
+      pictures drawn by Hermetic itself, and as a `.drawio` file to open
+      and edit, all from one model, the same bytes every time, with no
+      secret in them. Recorded webhooks are drawn too; `hermetic docs
+      --uml` and the HTML report use it; the app has it as **API
+      diagrams**. See [docs/uml.md](docs/uml.md).
+
 ## Next
 
 - [ ] Signed Windows builds: free signing for open source projects from

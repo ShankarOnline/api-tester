@@ -1,0 +1,22 @@
+@startuml
+title Tea shop
+hide circle
+hide empty methods
+class Tea <<response>> {
+  id: integer
+  name: string
+  kind: string
+  price: number
+  in_stock: boolean
+}
+class OrderRequest <<request>> {
+  grams: integer
+  tea_id: integer
+}
+class Order <<response>> {
+  id: integer
+  tea_id: integer
+  grams: integer
+  status: string
+}
+@enduml

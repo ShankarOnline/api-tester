@@ -671,6 +671,8 @@ other command) lists its options.
 - [Suites, recordings and mocks](suites.md): run folders in order, with
   data files.
 - [Reports, contracts and CI](ci.md): run the tests on every change.
+- [API docs from your tests](api-docs.md) and
+  [Diagrams of your API](uml.md): let the tests describe and draw the API.
 - [Importing from other tools](import.md).
 - [Getting started](../README.md): downloads, and everything Hermetic
   does on one page.

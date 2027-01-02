@@ -22,4 +22,8 @@ compiled in with the page. A new picture is also added to `PICTURES` in
 disagree.
 
 The diagrams in `docs/diagrams` are drawn from the `.puml` files there by
-`docs/diagrams/render.sh`.
+`docs/diagrams/render.sh`. The three `uml-` diagrams (for
+[Diagrams of your API](../../docs/uml.md)) are drawn by Hermetic itself
+from the `tea-shop` collection, with the mock running:
+`hermetic uml samples/guide/tea-shop`; the script says how to copy them
+in.

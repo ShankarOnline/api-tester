@@ -24,6 +24,10 @@ It takes the same files and options as `hermetic test` (`--env`, `--var`,
 
 `--title` names the API; otherwise the collection's name is used.
 
+`--uml DIR` also draws the API as diagrams (a sequence diagram, a class
+diagram and an overview) into that folder, from the same run. See
+[Diagrams of your API](uml.md).
+
 ## What it works out
 
 - **Paths and their parameters.** A part of the URL written as a variable

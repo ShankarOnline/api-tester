@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="521" height="184" viewBox="0 0 521 184" role="img" aria-label="Data model" font-family="Helvetica, Arial, sans-serif" font-size="12">
+<defs><marker id="hm-filled" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker><marker id="hm-open" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10" fill="none" stroke="#334155" stroke-width="1.5"/></marker></defs>
+<rect width="521" height="184" fill="#ffffff"/>
+<rect x="20" y="20" width="143" height="144" fill="#ffffff" stroke="#334155"/>
+<rect x="20" y="20" width="143" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="91" y="39" text-anchor="middle" font-style="italic" fill="#0f172a">«response»</text>
+<text x="91" y="55" text-anchor="middle" font-weight="bold" fill="#0f172a">Tea</text>
+<text x="28" y="82" fill="#0f172a">id: integer</text>
+<text x="28" y="100" fill="#0f172a">name: string</text>
+<text x="28" y="118" fill="#0f172a">kind: string</text>
+<text x="28" y="136" fill="#0f172a">price: number</text>
+<text x="28" y="154" fill="#0f172a">in_stock: boolean</text>
+<rect x="203" y="20" width="129" height="90" fill="#ffffff" stroke="#334155"/>
+<rect x="203" y="20" width="129" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="267" y="39" text-anchor="middle" font-style="italic" fill="#0f172a">«request»</text>
+<text x="267" y="55" text-anchor="middle" font-weight="bold" fill="#0f172a">OrderRequest</text>
+<text x="211" y="82" fill="#0f172a">grams: integer</text>
+<text x="211" y="100" fill="#0f172a">tea_id: integer</text>
+<rect x="372" y="20" width="129" height="126" fill="#ffffff" stroke="#334155"/>
+<rect x="372" y="20" width="129" height="46" fill="#f1f5f9" stroke="#334155"/>
+<text x="436" y="39" text-anchor="middle" font-style="italic" fill="#0f172a">«response»</text>
+<text x="436" y="55" text-anchor="middle" font-weight="bold" fill="#0f172a">Order</text>
+<text x="380" y="82" fill="#0f172a">id: integer</text>
+<text x="380" y="100" fill="#0f172a">tea_id: integer</text>
+<text x="380" y="118" fill="#0f172a">grams: integer</text>
+<text x="380" y="136" fill="#0f172a">status: string</text>
+</svg>

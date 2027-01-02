@@ -1,0 +1,22 @@
+@startuml
+title Tea shop
+actor "You" as p0
+participant "Hermetic" as p1
+participant "127.0.0.1:4010" as p2
+p0 -> p1: run Tea shop
+group teas
+p1 -> p2: GET /teas
+p2 --> p1: 200 OK
+p1 -> p2: GET /teas/{tea_id}
+p2 --> p1: 200 OK
+end
+group orders
+p1 -> p2: POST /orders (Bearer)
+p2 --> p1: 201 Created
+note over p1: saves order_id
+note over p1: uses order_id (saved by Place an order)
+p1 -> p2: GET /orders/{order_id} (Bearer)
+p2 --> p1: 200 OK
+end
+p1 --> p0: 4 passed
+@enduml
